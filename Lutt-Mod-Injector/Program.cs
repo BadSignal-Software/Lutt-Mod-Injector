@@ -223,6 +223,9 @@ class Installer
             if (top.Length == 1 && Directory.GetFiles(repoDir).Length == 0) repoDir = top[0];
 
             var copied = new List<string>();
+            log("Repo contents: " + string.Join(", ",
+                Directory.GetFileSystemEntries(repoDir).Select(e =>
+                    Directory.Exists(e) ? Path.GetFileName(e) + "/" : $"{Path.GetFileName(e)} ({new FileInfo(e).Length:N0} B)")));
 
             // 2. Loader (UE4SS proxy dll) – only if the game doesn't have it yet
             var dll = Directory.GetFiles(repoDir, "dwmapi.dll", SearchOption.TopDirectoryOnly).FirstOrDefault();
@@ -255,6 +258,16 @@ class Installer
 
             if (copied.Count == 0)
                 log("WARNING: nothing recognisable as a UE4SS mod was found in this repo.");
+
+            // Verify: which mod folders did this install and will they load?
+            var prefix = Path.Combine("ue4ss", "Mods") + Path.DirectorySeparatorChar;
+            foreach (var m in copied.Where(c => c.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+                                     .Select(c => c.Substring(prefix.Length).Split(Path.DirectorySeparatorChar)[0])
+                                     .Distinct(StringComparer.OrdinalIgnoreCase))
+            {
+                var en = File.Exists(Path.Combine(modsDir, m, "enabled.txt"));
+                log($"  mod folder '{m}': enabled.txt {(en ? "present" : "MISSING (mod will not load)")}");
+            }
 
             // 4. Prereqs
             if (mod.requiresPython && !PythonAvailable())
@@ -474,6 +487,7 @@ class MainForm : Form
     readonly Button ue4ssBtn = new() { Text = "Install / Repair UE4SS", AutoSize = true };
     readonly Button addBtn = new() { Text = "Add repo…", AutoSize = true };
     readonly Button launchBtn = new() { Text = "Launch game", AutoSize = true };
+    readonly Button copyBtn = new() { Text = "Copy log", AutoSize = true };
 
     public MainForm()
     {
@@ -505,7 +519,7 @@ class MainForm : Form
 
         list.SelectedIndexChanged += (_, _) => UpdateNote();
         var btns = new FlowLayoutPanel { Dock = DockStyle.Fill, AutoSize = true };
-        btns.Controls.AddRange(new Control[] { installBtn, uninstallBtn, ue4ssBtn, addBtn, launchBtn });
+        btns.Controls.AddRange(new Control[] { installBtn, uninstallBtn, ue4ssBtn, addBtn, launchBtn, copyBtn });
 
         root.Controls.Add(pathRow, 0, 0);
         root.Controls.Add(list, 0, 1);
@@ -517,6 +531,7 @@ class MainForm : Form
         installBtn.Click += async (_, _) => await Run(install: true);
         uninstallBtn.Click += async (_, _) => await Run(install: false);
         ue4ssBtn.Click += async (_, _) => await RunUE4SS();
+        copyBtn.Click += (_, _) => { if (logBox.TextLength > 0) Clipboard.SetText(logBox.Text); };
         addBtn.Click += (_, _) => AddRepo();
         launchBtn.Click += (_, _) =>
             Process.Start(new ProcessStartInfo($"steam://rungameid/{cfg.steamAppId}") { UseShellExecute = true });
@@ -555,10 +570,14 @@ class MainForm : Form
             ? $"{cfg.mods[list.SelectedIndex].repo}  –  {cfg.mods[list.SelectedIndex].note}"
             : "";
 
+    static readonly string LogFile = Path.Combine(
+        Path.GetDirectoryName(Environment.ProcessPath) ?? AppContext.BaseDirectory, "LuttInjector.log");
+
     void Log(string s)
     {
         if (InvokeRequired) { Invoke(() => Log(s)); return; }
         logBox.AppendText(s + Environment.NewLine);
+        try { File.AppendAllText(LogFile, $"[{DateTime.Now:HH:mm:ss}] {s}{Environment.NewLine}"); } catch { }
     }
 
     void AddRepo()
