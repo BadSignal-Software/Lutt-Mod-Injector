@@ -126,24 +126,36 @@ class Installer
         Directory.CreateDirectory(work);
         try
         {
-            log("Looking up latest UE4SS release...");
-            using var doc = JsonDocument.Parse(
-                await http.GetStringAsync($"https://api.github.com/repos/{repo}/releases/tags/{tag}"));
-            string? url = null, assetName = null;
-            foreach (var a in doc.RootElement.GetProperty("assets").EnumerateArray())
+            // Try the experimental build first (matches the dwmapi.dll + ue4ss\\ layout), then the latest stable release.
+            var sources = new[]
             {
-                var n = a.GetProperty("name").GetString() ?? "";
-                // Player build: UE4SS_v*.zip  (skip zDEV developer builds and per-game config packs)
-                if (n.EndsWith(".zip", StringComparison.OrdinalIgnoreCase) &&
-                    n.StartsWith("UE4SS_v", StringComparison.OrdinalIgnoreCase) &&
-                    !n.Contains("zDEV", StringComparison.OrdinalIgnoreCase))
+                $"https://api.github.com/repos/{repo}/releases/tags/{tag}",
+                $"https://api.github.com/repos/{repo}/releases/latest",
+            };
+            string? url = null, assetName = null;
+            foreach (var api in sources)
+            {
+                try
                 {
-                    url = a.GetProperty("browser_download_url").GetString();
-                    assetName = n;
-                    break;
+                    log("Looking up UE4SS release: " + api.Substring(api.IndexOf("/repos/") + 7));
+                    using var doc = JsonDocument.Parse(await http.GetStringAsync(api));
+                    var assets = doc.RootElement.GetProperty("assets").EnumerateArray()
+                        .Select(a => (name: a.GetProperty("name").GetString() ?? "",
+                                      url: a.GetProperty("browser_download_url").GetString() ?? ""))
+                        .Where(a => a.name.EndsWith(".zip", StringComparison.OrdinalIgnoreCase) &&
+                                    !a.name.Contains("zDEV", StringComparison.OrdinalIgnoreCase) &&
+                                    !a.name.Contains("Signatures", StringComparison.OrdinalIgnoreCase) &&
+                                    !a.name.Contains("config", StringComparison.OrdinalIgnoreCase))
+                        .ToList();
+                    // Prefer UE4SS_v*.zip, otherwise any remaining UE4SS*.zip
+                    var pick = assets.FirstOrDefault(a => a.name.StartsWith("UE4SS_v", StringComparison.OrdinalIgnoreCase));
+                    if (pick.name == null) pick = assets.FirstOrDefault(a => a.name.Contains("UE4SS", StringComparison.OrdinalIgnoreCase));
+                    if (pick.name != null) { url = pick.url; assetName = pick.name; break; }
+                    log("No matching zip. Assets seen: " + string.Join(", ", assets.Select(a => a.name)));
                 }
+                catch (Exception e) { log("  lookup failed: " + e.Message); }
             }
-            if (url == null) throw new Exception("Could not find a UE4SS zip in the release.");
+            if (url == null) throw new Exception("Could not find a UE4SS zip on GitHub (check your internet connection).");
 
             log($"Downloading {assetName}");
             var zipPath = Path.Combine(work, "ue4ss.zip");
@@ -178,7 +190,10 @@ class Installer
                 File.Copy(file, dest, true);
                 n2++;
             }
-            log($"Installed UE4SS ({n2} file(s)). Run the game once so UE4SS can finish setting itself up.");
+            if (!UE4SSPresent())
+                throw new Exception("Install finished but dwmapi.dll / ue4ss\\UE4SS.dll are still missing.");
+            log($"Installed UE4SS ({n2} file(s)). Verified: dwmapi.dll + ue4ss\\UE4SS.dll present.");
+            log("Run the game once so UE4SS can finish setting itself up.");
         }
         finally { try { Directory.Delete(work, true); } catch { } }
     }
@@ -228,6 +243,7 @@ class Installer
             foreach (var z in Directory.GetFiles(repoDir, "*.zip", SearchOption.TopDirectoryOnly))
             {
                 var d = Path.Combine(work, "pl_" + Path.GetFileNameWithoutExtension(z));
+                await EnsureRealZipAsync(z, mod.repo, branch);
                 ZipFile.ExtractToDirectory(z, d);
                 payloads.Add((Path.GetFileNameWithoutExtension(z), d));
                 log($"Found package {Path.GetFileName(z)}");
@@ -252,6 +268,35 @@ class Installer
         {
             try { Directory.Delete(work, true); } catch { }
         }
+    }
+
+    // GitHub's repo archive contains only a ~130-byte text "pointer" for Git LFS files instead of the real
+    // file. Detect that, and fetch the real file through github.com/<repo>/raw/<branch>/<file> (resolves LFS).
+    async Task EnsureRealZipAsync(string zipPath, string repo, string branch)
+    {
+        var name = Path.GetFileName(zipPath);
+        var info = new FileInfo(zipPath);
+        bool IsZip()
+        {
+            using var f = File.OpenRead(zipPath);
+            var b = new byte[2];
+            return f.Read(b, 0, 2) == 2 && b[0] == 'P' && b[1] == 'K';
+        }
+        if (info.Length < 4096 && !IsZip())
+        {
+            var head = File.ReadAllText(zipPath);
+            if (head.StartsWith("version https://git-lfs", StringComparison.OrdinalIgnoreCase))
+            {
+                log($"{name} is a Git LFS pointer - downloading the real file...");
+                var url = $"https://github.com/{repo}/raw/{branch}/{Uri.EscapeDataString(name)}";
+                using var resp = await http.GetAsync(url, HttpCompletionOption.ResponseHeadersRead);
+                resp.EnsureSuccessStatusCode();
+                await using var fs = File.Create(zipPath);
+                await resp.Content.CopyToAsync(fs);
+            }
+        }
+        if (!IsZip())
+            throw new Exception($"{name} is not a valid zip file (download failed or file is corrupt).");
     }
 
     // All mods share one structure, so detect it generically.
@@ -556,16 +601,23 @@ class MainForm : Form
                 try { await inst.EnsureUE4SSAsync(force: false); }
                 catch (Exception e) { Log($"ERROR (UE4SS): {e.Message}"); }
             }
+            var ok = new List<string>(); var failed = new List<string>();
             foreach (var mod in selected)
             {
                 try
                 {
                     if (install) await inst.InstallAsync(mod, cfg.branch);
                     else inst.Uninstall(mod);
+                    ok.Add(mod.name);
                 }
-                catch (Exception e) { Log($"ERROR ({mod.name}): {e.Message}"); }
+                catch (Exception e) { Log($"ERROR ({mod.name}): {e.Message}"); failed.Add(mod.name); }
             }
-            Log("Finished.");
+            Log("----- Summary -----");
+            foreach (var n in ok) Log("OK:     " + n);
+            foreach (var n in failed) Log("FAILED: " + n);
+            if (failed.Count > 0)
+                MessageBox.Show("These did NOT install:\n\n" + string.Join("\n", failed) +
+                                "\n\nSee the log window for the reason.", "Some mods failed");
         }
         finally { SetBusy(false); }
     }
