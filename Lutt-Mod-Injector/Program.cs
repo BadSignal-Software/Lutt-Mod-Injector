@@ -112,6 +112,77 @@ class Installer
 
     public bool IsInstalled(string repo) => manifest.Installed.ContainsKey(repo);
 
+    // ── UE4SS runtime: dwmapi.dll proxy + ue4ss\UE4SS.dll, settings, signatures, default mods ──
+    public bool UE4SSPresent() =>
+        File.Exists(Path.Combine(win64, "dwmapi.dll")) && File.Exists(Path.Combine(ue4ss, "UE4SS.dll"));
+
+    // Downloads the official UE4SS build from GitHub when its files are missing (or when force = true).
+    // Existing settings, mods, mods.txt/json and signatures are never overwritten; only the two core DLLs are.
+    public async Task EnsureUE4SSAsync(bool force, string repo = "UE4SS-RE/RE-UE4SS", string tag = "experimental-latest")
+    {
+        if (!force && UE4SSPresent()) { log("UE4SS already installed."); return; }
+        log("=== UE4SS runtime ===");
+        var work = Path.Combine(Path.GetTempPath(), "LuttInjector_ue_" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(work);
+        try
+        {
+            log("Looking up latest UE4SS release...");
+            using var doc = JsonDocument.Parse(
+                await http.GetStringAsync($"https://api.github.com/repos/{repo}/releases/tags/{tag}"));
+            string? url = null, assetName = null;
+            foreach (var a in doc.RootElement.GetProperty("assets").EnumerateArray())
+            {
+                var n = a.GetProperty("name").GetString() ?? "";
+                // Player build: UE4SS_v*.zip  (skip zDEV developer builds and per-game config packs)
+                if (n.EndsWith(".zip", StringComparison.OrdinalIgnoreCase) &&
+                    n.StartsWith("UE4SS_v", StringComparison.OrdinalIgnoreCase) &&
+                    !n.Contains("zDEV", StringComparison.OrdinalIgnoreCase))
+                {
+                    url = a.GetProperty("browser_download_url").GetString();
+                    assetName = n;
+                    break;
+                }
+            }
+            if (url == null) throw new Exception("Could not find a UE4SS zip in the release.");
+
+            log($"Downloading {assetName}");
+            var zipPath = Path.Combine(work, "ue4ss.zip");
+            using (var resp = await http.GetAsync(url, HttpCompletionOption.ResponseHeadersRead))
+            {
+                resp.EnsureSuccessStatusCode();
+                await using var fs = File.Create(zipPath);
+                await resp.Content.CopyToAsync(fs);
+            }
+            var root = Path.Combine(work, "x");
+            ZipFile.ExtractToDirectory(zipPath, root);
+
+            // New layout: dwmapi.dll at zip root + ue4ss\ folder. Old layout: everything at root.
+            var ueSub = Path.Combine(root, "ue4ss");
+            var srcRoot = Directory.Exists(ueSub) ? ueSub : root;
+            Directory.CreateDirectory(ue4ss);
+
+            var proxy = Directory.GetFiles(root, "dwmapi.dll", SearchOption.TopDirectoryOnly).FirstOrDefault();
+            if (proxy == null) throw new Exception("dwmapi.dll not found in the UE4SS package.");
+            File.Copy(proxy, Path.Combine(win64, "dwmapi.dll"), true);
+            log("Installed dwmapi.dll");
+
+            int n2 = 0;
+            foreach (var file in Directory.GetFiles(srcRoot, "*", SearchOption.AllDirectories))
+            {
+                var rel = Path.GetRelativePath(srcRoot, file);
+                if (srcRoot == root && rel.Equals("dwmapi.dll", StringComparison.OrdinalIgnoreCase)) continue;
+                var dest = Path.Combine(ue4ss, rel);
+                var isCore = Path.GetFileName(dest).Equals("UE4SS.dll", StringComparison.OrdinalIgnoreCase);
+                if (File.Exists(dest) && !isCore) continue;          // keep user's settings / mods
+                Directory.CreateDirectory(Path.GetDirectoryName(dest)!);
+                File.Copy(file, dest, true);
+                n2++;
+            }
+            log($"Installed UE4SS ({n2} file(s)). Run the game once so UE4SS can finish setting itself up.");
+        }
+        finally { try { Directory.Delete(work, true); } catch { } }
+    }
+
     // ── Install / update one repo ──
     public async Task InstallAsync(ModDef mod, string branch)
     {
@@ -355,6 +426,7 @@ class MainForm : Form
     readonly Label noteLbl = new() { Dock = DockStyle.Fill, AutoSize = false };
     readonly Button installBtn = new() { Text = "Install / Update", AutoSize = true };
     readonly Button uninstallBtn = new() { Text = "Uninstall", AutoSize = true };
+    readonly Button ue4ssBtn = new() { Text = "Install / Repair UE4SS", AutoSize = true };
     readonly Button addBtn = new() { Text = "Add repo…", AutoSize = true };
     readonly Button launchBtn = new() { Text = "Launch game", AutoSize = true };
 
@@ -388,7 +460,7 @@ class MainForm : Form
 
         list.SelectedIndexChanged += (_, _) => UpdateNote();
         var btns = new FlowLayoutPanel { Dock = DockStyle.Fill, AutoSize = true };
-        btns.Controls.AddRange(new Control[] { installBtn, uninstallBtn, addBtn, launchBtn });
+        btns.Controls.AddRange(new Control[] { installBtn, uninstallBtn, ue4ssBtn, addBtn, launchBtn });
 
         root.Controls.Add(pathRow, 0, 0);
         root.Controls.Add(list, 0, 1);
@@ -399,6 +471,7 @@ class MainForm : Form
 
         installBtn.Click += async (_, _) => await Run(install: true);
         uninstallBtn.Click += async (_, _) => await Run(install: false);
+        ue4ssBtn.Click += async (_, _) => await RunUE4SS();
         addBtn.Click += (_, _) => AddRepo();
         launchBtn.Click += (_, _) =>
             Process.Start(new ProcessStartInfo($"steam://rungameid/{cfg.steamAppId}") { UseShellExecute = true });
@@ -478,6 +551,11 @@ class MainForm : Form
         try
         {
             var inst = new Installer(win64, Log);
+            if (install)
+            {
+                try { await inst.EnsureUE4SSAsync(force: false); }
+                catch (Exception e) { Log($"ERROR (UE4SS): {e.Message}"); }
+            }
             foreach (var mod in selected)
             {
                 try
@@ -492,9 +570,21 @@ class MainForm : Form
         finally { SetBusy(false); }
     }
 
+    async Task RunUE4SS()
+    {
+        var win64 = pathBox.Text.Trim();
+        if (!Directory.Exists(win64)) { MessageBox.Show("Pick a valid game Win64 folder first."); return; }
+        if (Process.GetProcessesByName("LightUpTheTown-Win64-Shipping").Length > 0)
+        { MessageBox.Show("Close the game first."); return; }
+        SetBusy(true);
+        try { await new Installer(win64, Log).EnsureUE4SSAsync(force: true); }
+        catch (Exception e) { Log($"ERROR (UE4SS): {e.Message}"); }
+        finally { SetBusy(false); }
+    }
+
     void SetBusy(bool b)
     {
-        installBtn.Enabled = uninstallBtn.Enabled = addBtn.Enabled = !b;
+        installBtn.Enabled = uninstallBtn.Enabled = ue4ssBtn.Enabled = addBtn.Enabled = !b;
         UseWaitCursor = b;
     }
 }
