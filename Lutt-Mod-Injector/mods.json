@@ -1,0 +1,26 @@
+{
+  "gameFolderName": "Light Up The Town",
+  "steamAppId": "3419910",
+  "branch": "main",
+  "mods": [
+    {
+      "name": "Multiplayer Mod (LUTT-Net)",
+      "repo": "BadSignal-Software/Light-Up-The-Town-Multiplayer-Mod",
+      "note": "Needs Python 3 installed. Already bundles the Mod Manager.",
+      "requiresPython": true,
+      "folder": "LUTTNet"
+    },
+    {
+      "name": "Mod Manager",
+      "repo": "BadSignal-Software/Light-Up-The-Town-Mod-Manager",
+      "note": "In-game mod list UI.",
+      "folder": "ModManager"
+    },
+    {
+      "name": "Save Manager",
+      "repo": "BadSignal-Software/Light-Up-The-Town-Save-Manager",
+      "note": "Save backup/management mod.",
+      "folder": "LUTTSaveManager"
+    }
+  ]
+}

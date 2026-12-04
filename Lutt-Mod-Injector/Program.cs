@@ -1,0 +1,500 @@
+using System.Diagnostics;
+using System.IO.Compression;
+using System.Reflection;
+using System.Text.Json;
+using System.Text.RegularExpressions;
+using Microsoft.Win32;
+
+namespace LuttInjector;
+
+// ───────────────────────── Config ─────────────────────────
+record ModDef(string name, string repo, string? note = null, bool requiresPython = false, string? folder = null);
+record Config(string gameFolderName, string steamAppId, string branch, List<ModDef> mods);
+
+// Tracks which files each mod installed so it can be cleanly uninstalled.
+class Manifest
+{
+    public Dictionary<string, List<string>> Installed { get; set; } = new();
+}
+
+static class Program
+{
+    [STAThread]
+    static void Main()
+    {
+        ApplicationConfiguration.Initialize();
+        Application.Run(new MainForm());
+    }
+}
+
+// ───────────────────────── Game discovery ─────────────────────────
+static class GameLocator
+{
+    public static string? FindWin64(string gameFolderName)
+    {
+        foreach (var lib in SteamLibraries())
+        {
+            var p = Path.Combine(lib, "steamapps", "common", gameFolderName,
+                                 "LightUpTheTown", "Binaries", "Win64");
+            if (Directory.Exists(p)) return p;
+        }
+        return null;
+    }
+
+    static IEnumerable<string> SteamLibraries()
+    {
+        var roots = new List<string>();
+        foreach (var hive in new[] { Registry.CurrentUser, Registry.LocalMachine })
+        foreach (var key in new[] { @"Software\Valve\Steam", @"SOFTWARE\WOW6432Node\Valve\Steam" })
+        {
+            try
+            {
+                using var k = hive.OpenSubKey(key);
+                var v = (k?.GetValue("SteamPath") ?? k?.GetValue("InstallPath")) as string;
+                if (!string.IsNullOrEmpty(v)) roots.Add(v.Replace('/', '\\'));
+            }
+            catch { }
+        }
+        roots.Add(@"C:\SteamLibrary");
+        roots.Add(@"C:\Program Files (x86)\Steam");
+
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var r in roots)
+        {
+            if (seen.Add(r)) yield return r;
+            var vdf = Path.Combine(r, "steamapps", "libraryfolders.vdf");
+            if (!File.Exists(vdf)) continue;
+            foreach (Match m in Regex.Matches(File.ReadAllText(vdf), "\"path\"\\s+\"([^\"]+)\""))
+            {
+                var p = m.Groups[1].Value.Replace(@"\\", @"\");
+                if (seen.Add(p)) yield return p;
+            }
+        }
+    }
+}
+
+// ───────────────────────── Installer ─────────────────────────
+class Installer
+{
+    readonly HttpClient http = new();
+    readonly Action<string> log;
+    readonly string win64;
+    readonly string ue4ss;
+    readonly string modsDir;
+    readonly string manifestPath;
+    Manifest manifest = new();
+
+    public Installer(string win64Path, Action<string> logger)
+    {
+        win64 = win64Path;
+        ue4ss = Path.Combine(win64, "ue4ss");
+        modsDir = Path.Combine(ue4ss, "Mods");
+        manifestPath = Path.Combine(win64, "luttinjector.json");
+        log = logger;
+        http.DefaultRequestHeaders.UserAgent.ParseAdd("LuttInjector/1.0");
+        http.Timeout = TimeSpan.FromMinutes(5);
+        LoadManifest();
+    }
+
+    void LoadManifest()
+    {
+        try
+        {
+            if (File.Exists(manifestPath))
+                manifest = JsonSerializer.Deserialize<Manifest>(File.ReadAllText(manifestPath)) ?? new();
+        }
+        catch { manifest = new(); }
+    }
+
+    void SaveManifest() =>
+        File.WriteAllText(manifestPath,
+            JsonSerializer.Serialize(manifest, new JsonSerializerOptions { WriteIndented = true }));
+
+    public bool IsInstalled(string repo) => manifest.Installed.ContainsKey(repo);
+
+    // ── Install / update one repo ──
+    public async Task InstallAsync(ModDef mod, string branch)
+    {
+        log($"=== {mod.name} ===");
+        var work = Path.Combine(Path.GetTempPath(), "LuttInjector_" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(work);
+        try
+        {
+            // 1. Download repo source archive
+            var url = $"https://github.com/{mod.repo}/archive/refs/heads/{branch}.zip";
+            log($"Downloading {url}");
+            var zipPath = Path.Combine(work, "repo.zip");
+            using (var resp = await http.GetAsync(url, HttpCompletionOption.ResponseHeadersRead))
+            {
+                resp.EnsureSuccessStatusCode();
+                await using var fs = File.Create(zipPath);
+                await resp.Content.CopyToAsync(fs);
+            }
+            var repoDir = Path.Combine(work, "repo");
+            ZipFile.ExtractToDirectory(zipPath, repoDir);
+            // GitHub wraps everything in a single top-level folder.
+            var top = Directory.GetDirectories(repoDir);
+            if (top.Length == 1 && Directory.GetFiles(repoDir).Length == 0) repoDir = top[0];
+
+            var copied = new List<string>();
+
+            // 2. Loader (UE4SS proxy dll) – only if the game doesn't have it yet
+            var dll = Directory.GetFiles(repoDir, "dwmapi.dll", SearchOption.TopDirectoryOnly).FirstOrDefault();
+            if (dll != null)
+            {
+                var target = Path.Combine(win64, "dwmapi.dll");
+                if (!File.Exists(target))
+                {
+                    File.Copy(dll, target);
+                    log("Installed UE4SS loader (dwmapi.dll).");
+                    copied.Add("dwmapi.dll");
+                }
+                else log("dwmapi.dll already present, leaving it alone.");
+            }
+
+            // 3. Payloads: any zip in repo root, otherwise the repo itself
+            var payloads = new List<(string name, string dir)>();
+            foreach (var z in Directory.GetFiles(repoDir, "*.zip", SearchOption.TopDirectoryOnly))
+            {
+                var d = Path.Combine(work, "pl_" + Path.GetFileNameWithoutExtension(z));
+                ZipFile.ExtractToDirectory(z, d);
+                payloads.Add((Path.GetFileNameWithoutExtension(z), d));
+                log($"Found package {Path.GetFileName(z)}");
+            }
+            if (payloads.Count == 0) payloads.Add((mod.repo.Split('/')[1], repoDir));
+
+            foreach (var (name, dir) in payloads)
+                InstallPayload(name, dir, copied, mod.folder);
+
+            if (copied.Count == 0)
+                log("WARNING: nothing recognisable as a UE4SS mod was found in this repo.");
+
+            // 4. Prereqs
+            if (mod.requiresPython && !PythonAvailable())
+                log("NOTE: Python 3 was not found on PATH. Install it from python.org (tick 'Add to PATH').");
+
+            manifest.Installed[mod.repo] = copied;
+            SaveManifest();
+            log($"Done: {copied.Count} file(s) installed.");
+        }
+        finally
+        {
+            try { Directory.Delete(work, true); } catch { }
+        }
+    }
+
+    // All mods share one structure, so detect it generically.
+    void InstallPayload(string name, string dir, List<string> copied, string? folderOverride)
+    {
+        // Case A: package contains a ue4ss folder → merge into Win64/ue4ss
+        var ue = FindDir(dir, "ue4ss", 3);
+        if (ue != null)
+        {
+            log($"[{name}] ue4ss layout → merging");
+            var before = ExistingMods();
+            MergeTree(ue, ue4ss, copied, protectExistingIni: true);
+            EnableNewMods(Path.Combine(ue, "Mods"), before);
+            return;
+        }
+
+        // Case B: package contains a Mods folder
+        var mods = FindDir(dir, "Mods", 3);
+        if (mods != null)
+        {
+            log($"[{name}] Mods layout → merging");
+            var before = ExistingMods();
+            MergeTree(mods, modsDir, copied, protectExistingIni: true);
+            EnableNewMods(mods, before);
+            return;
+        }
+
+        // Case C: the payload itself (or sub-folders) are mod folders
+        var modFolders = new List<string>();
+        if (LooksLikeMod(dir)) modFolders.Add(dir);
+        else
+            foreach (var sub in Directory.GetDirectories(dir, "*", SearchOption.AllDirectories))
+                if (LooksLikeMod(sub) && !modFolders.Any(m => sub.StartsWith(m + Path.DirectorySeparatorChar)))
+                    modFolders.Add(sub);
+
+        foreach (var mf in modFolders)
+        {
+            var modName = mf == dir ? (folderOverride ?? name) : Path.GetFileName(mf);
+            var dest = Path.Combine(modsDir, modName);
+            log($"[{name}] mod folder → Mods\\{modName}");
+            MergeTree(mf, dest, copied, protectExistingIni: false, relBase: Path.Combine("ue4ss", "Mods", modName));
+            EnableMod(modName);
+        }
+    }
+
+    static bool LooksLikeMod(string d) =>
+        Directory.Exists(Path.Combine(d, "Scripts")) ||
+        Directory.Exists(Path.Combine(d, "dlls")) ||
+        File.Exists(Path.Combine(d, "enabled.txt")) ||
+        File.Exists(Path.Combine(d, "modmanager.json"));
+
+    static string? FindDir(string root, string name, int maxDepth)
+    {
+        var q = new Queue<(string, int)>();
+        q.Enqueue((root, 0));
+        while (q.Count > 0)
+        {
+            var (cur, depth) = q.Dequeue();
+            foreach (var sub in Directory.GetDirectories(cur))
+            {
+                if (Path.GetFileName(sub).Equals(name, StringComparison.OrdinalIgnoreCase)) return sub;
+                if (depth + 1 < maxDepth) q.Enqueue((sub, depth + 1));
+            }
+        }
+        return null;
+    }
+
+    void MergeTree(string src, string dst, List<string> copied, bool protectExistingIni, string? relBase = null)
+    {
+        foreach (var file in Directory.GetFiles(src, "*", SearchOption.AllDirectories))
+        {
+            var rel = Path.GetRelativePath(src, file);
+            var target = Path.Combine(dst, rel);
+            // Keep the user's own UE4SS settings / mod load list.
+            if (protectExistingIni && File.Exists(target) &&
+                (target.EndsWith(".ini", StringComparison.OrdinalIgnoreCase) ||
+                 Path.GetFileName(target).Equals("mods.txt", StringComparison.OrdinalIgnoreCase) ||
+                 Path.GetFileName(target).Equals("mods.json", StringComparison.OrdinalIgnoreCase)))
+                continue;
+            Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+            File.Copy(file, target, true);
+            copied.Add(Path.GetRelativePath(win64, target));
+        }
+    }
+
+    HashSet<string> ExistingMods() =>
+        Directory.Exists(modsDir)
+            ? Directory.GetDirectories(modsDir).Select(Path.GetFileName).Select(n => n!).ToHashSet(StringComparer.OrdinalIgnoreCase)
+            : new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+    // Enable only mods that are NEW and carry a modmanager.json (the BadSignal convention).
+    // Mods that already existed keep whatever enabled/disabled state the user chose.
+    void EnableNewMods(string modsSrc, HashSet<string> before)
+    {
+        if (!Directory.Exists(modsSrc)) return;
+        foreach (var d in Directory.GetDirectories(modsSrc))
+        {
+            var n = Path.GetFileName(d);
+            if (before.Contains(n)) continue;
+            if (File.Exists(Path.Combine(d, "modmanager.json"))) EnableMod(n);
+        }
+    }
+
+    // Your mods load via enabled.txt (UE4SS honours it regardless of mods.txt / mods.json).
+    void EnableMod(string modName)
+    {
+        var modPath = Path.Combine(modsDir, modName);
+        try
+        {
+            var f = Path.Combine(modPath, "enabled.txt");
+            if (Directory.Exists(modPath) && !File.Exists(f))
+            {
+                File.WriteAllText(f, "");
+                log($"Enabled {modName} (enabled.txt)");
+            }
+        }
+        catch (Exception e) { log($"Could not enable {modName}: {e.Message}"); }
+    }
+
+    // ── Uninstall ──
+    public void Uninstall(ModDef mod)
+    {
+        log($"=== Uninstalling {mod.name} ===");
+        if (!manifest.Installed.TryGetValue(mod.repo, out var files))
+        {
+            log("Not installed by this tool.");
+            return;
+        }
+        // Don't remove files another installed mod also owns.
+        var others = manifest.Installed.Where(kv => kv.Key != mod.repo).SelectMany(kv => kv.Value)
+                             .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        int n = 0;
+        foreach (var rel in files.Where(f => !others.Contains(f)))
+        {
+            var p = Path.Combine(win64, rel);
+            try { if (File.Exists(p)) { File.Delete(p); n++; } } catch (Exception e) { log($"Skip {rel}: {e.Message}"); }
+        }
+        foreach (var dir in Directory.Exists(ue4ss)
+                     ? Directory.GetDirectories(ue4ss, "*", SearchOption.AllDirectories).OrderByDescending(d => d.Length)
+                     : Enumerable.Empty<string>())
+            try { if (!Directory.EnumerateFileSystemEntries(dir).Any()) Directory.Delete(dir); } catch { }
+
+        manifest.Installed.Remove(mod.repo);
+        SaveManifest();
+        log($"Removed {n} file(s).");
+    }
+
+    static bool PythonAvailable()
+    {
+        foreach (var exe in new[] { "python", "py" })
+        {
+            try
+            {
+                using var p = Process.Start(new ProcessStartInfo(exe, "--version")
+                { RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false, CreateNoWindow = true });
+                p!.WaitForExit(3000);
+                if (p.ExitCode == 0) return true;
+            }
+            catch { }
+        }
+        return false;
+    }
+}
+
+// ───────────────────────── UI ─────────────────────────
+class MainForm : Form
+{
+    readonly Config cfg;
+    readonly TextBox pathBox = new() { Dock = DockStyle.Fill };
+    readonly CheckedListBox list = new() { Dock = DockStyle.Fill, CheckOnClick = true, IntegralHeight = false };
+    readonly TextBox logBox = new() { Dock = DockStyle.Fill, Multiline = true, ReadOnly = true, ScrollBars = ScrollBars.Vertical };
+    readonly Label noteLbl = new() { Dock = DockStyle.Fill, AutoSize = false };
+    readonly Button installBtn = new() { Text = "Install / Update", AutoSize = true };
+    readonly Button uninstallBtn = new() { Text = "Uninstall", AutoSize = true };
+    readonly Button addBtn = new() { Text = "Add repo…", AutoSize = true };
+    readonly Button launchBtn = new() { Text = "Launch game", AutoSize = true };
+
+    public MainForm()
+    {
+        Text = "Light Up The Town – Mod Injector";
+        Width = 760; Height = 600; StartPosition = FormStartPosition.CenterScreen;
+
+        cfg = LoadConfig();
+
+        var root = new TableLayoutPanel { Dock = DockStyle.Fill, RowCount = 5, ColumnCount = 1, Padding = new Padding(10) };
+        root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        root.RowStyles.Add(new RowStyle(SizeType.Percent, 35));
+        root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        root.RowStyles.Add(new RowStyle(SizeType.Percent, 65));
+
+        var pathRow = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 3, AutoSize = true };
+        pathRow.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        pathRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        pathRow.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        pathRow.Controls.Add(new Label { Text = "Game folder (…\\Binaries\\Win64):", AutoSize = true, Anchor = AnchorStyles.Left }, 0, 0);
+        pathRow.Controls.Add(pathBox, 1, 0);
+        var browse = new Button { Text = "Browse…", AutoSize = true };
+        browse.Click += (_, _) =>
+        {
+            using var d = new FolderBrowserDialog { Description = "Select the Win64 folder of Light Up The Town" };
+            if (d.ShowDialog() == DialogResult.OK) pathBox.Text = d.SelectedPath;
+        };
+        pathRow.Controls.Add(browse, 2, 0);
+
+        list.SelectedIndexChanged += (_, _) => UpdateNote();
+        var btns = new FlowLayoutPanel { Dock = DockStyle.Fill, AutoSize = true };
+        btns.Controls.AddRange(new Control[] { installBtn, uninstallBtn, addBtn, launchBtn });
+
+        root.Controls.Add(pathRow, 0, 0);
+        root.Controls.Add(list, 0, 1);
+        root.Controls.Add(noteLbl, 0, 2);
+        root.Controls.Add(btns, 0, 3);
+        root.Controls.Add(logBox, 0, 4);
+        Controls.Add(root);
+
+        installBtn.Click += async (_, _) => await Run(install: true);
+        uninstallBtn.Click += async (_, _) => await Run(install: false);
+        addBtn.Click += (_, _) => AddRepo();
+        launchBtn.Click += (_, _) =>
+            Process.Start(new ProcessStartInfo($"steam://rungameid/{cfg.steamAppId}") { UseShellExecute = true });
+
+        RefreshList();
+        var found = GameLocator.FindWin64(cfg.gameFolderName);
+        if (found != null) { pathBox.Text = found; Log("Found game: " + found); }
+        else Log("Could not auto-detect the game. Use Browse… to pick the Win64 folder.");
+        Log("Tip: run the game once after installing the loader so UE4SS generates its folders.");
+    }
+
+    static Config LoadConfig()
+    {
+        var opts = new JsonSerializerOptions { PropertyNameCaseInsensitive = true };
+        // External mods.json next to the exe overrides the embedded one.
+        var ext = Path.Combine(AppContext.BaseDirectory, "mods.json");
+        string json;
+        if (File.Exists(ext)) json = File.ReadAllText(ext);
+        else
+        {
+            using var s = Assembly.GetExecutingAssembly().GetManifestResourceStream("mods.json")!;
+            using var r = new StreamReader(s);
+            json = r.ReadToEnd();
+        }
+        return JsonSerializer.Deserialize<Config>(json, opts)!;
+    }
+
+    void RefreshList()
+    {
+        list.Items.Clear();
+        foreach (var m in cfg.mods) list.Items.Add(m.name, true);
+    }
+
+    void UpdateNote() =>
+        noteLbl.Text = list.SelectedIndex >= 0
+            ? $"{cfg.mods[list.SelectedIndex].repo}  –  {cfg.mods[list.SelectedIndex].note}"
+            : "";
+
+    void Log(string s)
+    {
+        if (InvokeRequired) { Invoke(() => Log(s)); return; }
+        logBox.AppendText(s + Environment.NewLine);
+    }
+
+    void AddRepo()
+    {
+        var url = Prompt("GitHub repo (owner/repo or full URL):");
+        if (string.IsNullOrWhiteSpace(url)) return;
+        var m = Regex.Match(url, @"(?:github\.com/)?([\w.\-]+/[\w.\-]+?)(?:\.git)?/?$");
+        if (!m.Success) { MessageBox.Show("Couldn't parse that repo."); return; }
+        var repo = m.Groups[1].Value;
+        cfg.mods.Add(new ModDef(repo.Split('/')[1].Replace('-', ' '), repo, "Custom repo"));
+        RefreshList();
+    }
+
+    static string? Prompt(string text)
+    {
+        using var f = new Form { Width = 460, Height = 140, Text = "Add repo", StartPosition = FormStartPosition.CenterParent };
+        var tb = new TextBox { Left = 10, Top = 35, Width = 420 };
+        var ok = new Button { Text = "OK", Left = 355, Top = 65, DialogResult = DialogResult.OK };
+        f.Controls.AddRange(new Control[] { new Label { Text = text, Left = 10, Top = 10, AutoSize = true }, tb, ok });
+        f.AcceptButton = ok;
+        return f.ShowDialog() == DialogResult.OK ? tb.Text : null;
+    }
+
+    async Task Run(bool install)
+    {
+        var win64 = pathBox.Text.Trim();
+        if (!Directory.Exists(win64)) { MessageBox.Show("Pick a valid game Win64 folder first."); return; }
+        if (Process.GetProcessesByName("LightUpTheTown-Win64-Shipping").Length > 0)
+        { MessageBox.Show("Close the game before installing or removing mods."); return; }
+
+        var selected = list.CheckedIndices.Cast<int>().Select(i => cfg.mods[i]).ToList();
+        if (selected.Count == 0) { MessageBox.Show("Tick at least one mod."); return; }
+
+        SetBusy(true);
+        try
+        {
+            var inst = new Installer(win64, Log);
+            foreach (var mod in selected)
+            {
+                try
+                {
+                    if (install) await inst.InstallAsync(mod, cfg.branch);
+                    else inst.Uninstall(mod);
+                }
+                catch (Exception e) { Log($"ERROR ({mod.name}): {e.Message}"); }
+            }
+            Log("Finished.");
+        }
+        finally { SetBusy(false); }
+    }
+
+    void SetBusy(bool b)
+    {
+        installBtn.Enabled = uninstallBtn.Enabled = addBtn.Enabled = !b;
+        UseWaitCursor = b;
+    }
+}
