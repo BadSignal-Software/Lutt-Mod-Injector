@@ -22,8 +22,26 @@ static class Program
     [STAThread]
     static void Main()
     {
-        ApplicationConfiguration.Initialize();
-        Application.Run(new MainForm());
+        var crashLog = Path.Combine(
+            Path.GetDirectoryName(Environment.ProcessPath) ?? AppContext.BaseDirectory, "LuttInjector-crash.log");
+
+        void Report(Exception ex)
+        {
+            try { File.WriteAllText(crashLog, ex.ToString()); } catch { }
+            MessageBox.Show("Light Up The Town Mod Injector hit an error:\n\n" + ex.Message +
+                            "\n\nFull details saved to:\n" + crashLog, "LuttInjector",
+                            MessageBoxButtons.OK, MessageBoxIcon.Error);
+        }
+
+        try
+        {
+            Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException);
+            Application.ThreadException += (_, e) => Report(e.Exception);
+            AppDomain.CurrentDomain.UnhandledException += (_, e) => Report((Exception)e.ExceptionObject);
+            ApplicationConfiguration.Initialize();
+            Application.Run(new MainForm());
+        }
+        catch (Exception ex) { Report(ex); }
     }
 }
 
@@ -64,7 +82,9 @@ static class GameLocator
             if (seen.Add(r)) yield return r;
             var vdf = Path.Combine(r, "steamapps", "libraryfolders.vdf");
             if (!File.Exists(vdf)) continue;
-            foreach (Match m in Regex.Matches(File.ReadAllText(vdf), "\"path\"\\s+\"([^\"]+)\""))
+            string vdfText;
+            try { vdfText = File.ReadAllText(vdf); } catch { continue; }
+            foreach (Match m in Regex.Matches(vdfText, "\"path\"\\s+\"([^\"]+)\""))
             {
                 var p = m.Groups[1].Value.Replace(@"\\", @"\");
                 if (seen.Add(p)) yield return p;
@@ -223,9 +243,16 @@ class Installer
             if (top.Length == 1 && Directory.GetFiles(repoDir).Length == 0) repoDir = top[0];
 
             var copied = new List<string>();
-            log("Repo contents: " + string.Join(", ",
-                Directory.GetFileSystemEntries(repoDir).Select(e =>
-                    Directory.Exists(e) ? Path.GetFileName(e) + "/" : $"{Path.GetFileName(e)} ({new FileInfo(e).Length:N0} B)")));
+            log("Repo contents:");
+            foreach (var e in Directory.GetFileSystemEntries(repoDir).OrderBy(x => x))
+            {
+                if (Directory.Exists(e))
+                {
+                    var kids = Directory.GetFileSystemEntries(e).Select(k => Path.GetFileName(k) + (Directory.Exists(k) ? "/" : "")).Take(10);
+                    log($"  {Path.GetFileName(e)}/  [{string.Join(", ", kids)}]");
+                }
+                else log($"  {Path.GetFileName(e)} ({new FileInfo(e).Length:N0} B)");
+            }
 
             // 2. Loader (UE4SS proxy dll) – only if the game doesn't have it yet
             var dll = Directory.GetFiles(repoDir, "dwmapi.dll", SearchOption.TopDirectoryOnly).FirstOrDefault();
@@ -241,20 +268,23 @@ class Installer
                 else log("dwmapi.dll already present, leaving it alone.");
             }
 
-            // 3. Payloads: any zip in repo root, otherwise the repo itself
-            var payloads = new List<(string name, string dir)>();
-            foreach (var z in Directory.GetFiles(repoDir, "*.zip", SearchOption.TopDirectoryOnly))
-            {
-                var d = Path.Combine(work, "pl_" + Path.GetFileNameWithoutExtension(z));
-                await EnsureRealZipAsync(z, mod.repo, branch);
-                ZipFile.ExtractToDirectory(z, d);
-                payloads.Add((Path.GetFileNameWithoutExtension(z), d));
-                log($"Found package {Path.GetFileName(z)}");
-            }
-            if (payloads.Count == 0) payloads.Add((mod.repo.Split('/')[1], repoDir));
+            // 3. Payloads: scan the repo itself first (mods may sit in sub-folders such as MultiplayerMod/),
+            //    and fall back to any .zip packages in the repo root if nothing was found.
+            var repoName = mod.repo.Split('/')[1];
+            int countBefore = copied.Count;
+            InstallPayload(repoName, repoDir, copied, mod.folder, isRepoRoot: true);
 
-            foreach (var (name, dir) in payloads)
-                InstallPayload(name, dir, copied, mod.folder);
+            if (copied.Count == countBefore)
+            {
+                foreach (var z in Directory.GetFiles(repoDir, "*.zip", SearchOption.TopDirectoryOnly))
+                {
+                    var d = Path.Combine(work, "pl_" + Path.GetFileNameWithoutExtension(z));
+                    log($"Found package {Path.GetFileName(z)}");
+                    await EnsureRealZipAsync(z, mod.repo, branch);
+                    ZipFile.ExtractToDirectory(z, d);
+                    InstallPayload(Path.GetFileNameWithoutExtension(z), d, copied, mod.folder, isRepoRoot: false);
+                }
+            }
 
             if (copied.Count == 0)
                 log("WARNING: nothing recognisable as a UE4SS mod was found in this repo.");
@@ -312,45 +342,66 @@ class Installer
             throw new Exception($"{name} is not a valid zip file (download failed or file is corrupt).");
     }
 
-    // All mods share one structure, so detect it generically.
-    void InstallPayload(string name, string dir, List<string> copied, string? folderOverride)
+    static readonly string[] SkipDiscover = { ".git", ".github", "Github data", "old" };
+    static readonly string[] SkipCopy = { ".git", ".github", "Github data" };
+    static readonly string[] RepoRootJunk = { "dwmapi.dll", "README.md", ".gitattributes", ".gitignore", "LICENSE" };
+
+    static bool Skipped(string root, string path) =>
+        Path.GetRelativePath(root, path).Split(Path.DirectorySeparatorChar)
+            .Any(seg => SkipDiscover.Contains(seg, StringComparer.OrdinalIgnoreCase));
+
+    // All mods share one structure (Mods\<Name>\ with enabled.txt / modmanager.json / scripts), wherever
+    // they sit in the repo: inside a ue4ss\ folder, a Mods\ folder, or as plain sub-folders.
+    void InstallPayload(string name, string dir, List<string> copied, string? folderOverride, bool isRepoRoot)
     {
-        // Case A: package contains a ue4ss folder → merge into Win64/ue4ss
-        var ue = FindDir(dir, "ue4ss", 3);
+        // Case A: contains a ue4ss folder → merge into Win64/ue4ss
+        var ue = FindDir(dir, "ue4ss", 5);
         if (ue != null)
         {
-            log($"[{name}] ue4ss layout → merging");
+            log($"[{name}] ue4ss layout ({Path.GetRelativePath(dir, ue)}) → merging");
             var before = ExistingMods();
             MergeTree(ue, ue4ss, copied, protectExistingIni: true);
             EnableNewMods(Path.Combine(ue, "Mods"), before);
             return;
         }
 
-        // Case B: package contains a Mods folder
-        var mods = FindDir(dir, "Mods", 3);
+        // Case B: contains a Mods folder
+        var mods = FindDir(dir, "Mods", 5);
         if (mods != null)
         {
-            log($"[{name}] Mods layout → merging");
+            log($"[{name}] Mods layout ({Path.GetRelativePath(dir, mods)}) → merging");
             var before = ExistingMods();
             MergeTree(mods, modsDir, copied, protectExistingIni: true);
             EnableNewMods(mods, before);
             return;
         }
 
-        // Case C: the payload itself (or sub-folders) are mod folders
+        // Case C: the payload itself and/or sub-folders are mod folders. Outermost matches only.
         var modFolders = new List<string>();
-        if (LooksLikeMod(dir)) modFolders.Add(dir);
+        bool rootIsMod = isRepoRoot
+            ? Directory.Exists(Path.Combine(dir, "Scripts")) || Directory.Exists(Path.Combine(dir, "dlls"))
+            : LooksLikeMod(dir);
+        if (rootIsMod) modFolders.Add(dir);
         else
-            foreach (var sub in Directory.GetDirectories(dir, "*", SearchOption.AllDirectories))
-                if (LooksLikeMod(sub) && !modFolders.Any(m => sub.StartsWith(m + Path.DirectorySeparatorChar)))
+            foreach (var sub in Directory.GetDirectories(dir, "*", SearchOption.AllDirectories)
+                                         .OrderBy(x => x.Length))
+                if (!Skipped(dir, sub) && LooksLikeMod(sub) &&
+                    !modFolders.Any(m => sub.StartsWith(m + Path.DirectorySeparatorChar)))
                     modFolders.Add(sub);
+
+        if (modFolders.Count == 0) { log($"[{name}] no mod folders found."); return; }
+        log($"[{name}] found {modFolders.Count} mod folder(s): " +
+            string.Join(", ", modFolders.Select(f => f == dir ? "(repo root)" : Path.GetRelativePath(dir, f))));
 
         foreach (var mf in modFolders)
         {
-            var modName = mf == dir ? (folderOverride ?? name) : Path.GetFileName(mf);
+            // Explicit name from mods.json wins when the repo holds exactly one mod.
+            var modName = folderOverride != null && modFolders.Count == 1
+                ? folderOverride
+                : (mf == dir ? name : Path.GetFileName(mf));
             var dest = Path.Combine(modsDir, modName);
-            log($"[{name}] mod folder → Mods\\{modName}");
-            MergeTree(mf, dest, copied, protectExistingIni: false, relBase: Path.Combine("ue4ss", "Mods", modName));
+            log($"[{name}] → ue4ss\\Mods\\{modName}");
+            MergeTree(mf, dest, copied, protectExistingIni: false, relBase: null, skipRootJunk: mf == dir && isRepoRoot);
             EnableMod(modName);
         }
     }
@@ -370,18 +421,23 @@ class Installer
             var (cur, depth) = q.Dequeue();
             foreach (var sub in Directory.GetDirectories(cur))
             {
-                if (Path.GetFileName(sub).Equals(name, StringComparison.OrdinalIgnoreCase)) return sub;
+                var n = Path.GetFileName(sub);
+                if (SkipDiscover.Contains(n, StringComparer.OrdinalIgnoreCase)) continue;
+                if (n.Equals(name, StringComparison.OrdinalIgnoreCase)) return sub;
                 if (depth + 1 < maxDepth) q.Enqueue((sub, depth + 1));
             }
         }
         return null;
     }
 
-    void MergeTree(string src, string dst, List<string> copied, bool protectExistingIni, string? relBase = null)
+    void MergeTree(string src, string dst, List<string> copied, bool protectExistingIni, string? relBase = null, bool skipRootJunk = false)
     {
         foreach (var file in Directory.GetFiles(src, "*", SearchOption.AllDirectories))
         {
             var rel = Path.GetRelativePath(src, file);
+            if (rel.Split(Path.DirectorySeparatorChar).Any(seg => SkipCopy.Contains(seg, StringComparer.OrdinalIgnoreCase))) continue;
+            if (skipRootJunk && !rel.Contains(Path.DirectorySeparatorChar) &&
+                RepoRootJunk.Contains(rel, StringComparer.OrdinalIgnoreCase)) continue;
             var target = Path.Combine(dst, rel);
             // Keep the user's own UE4SS settings / mod load list.
             if (protectExistingIni && File.Exists(target) &&
