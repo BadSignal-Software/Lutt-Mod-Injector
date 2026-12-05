@@ -2,6 +2,8 @@
 
 One-click installer for the BadSignal-Software UE4SS mods (Multiplayer, Mod Manager, Save Manager, or any repo with the same layout).
 
+![preview](Preview1.png)
+
 ## What it does
 1. Finds the game (Steam registry + `libraryfolders.vdf`), or you browse to `...\Binaries\Win64`.
 2. Downloads each repo from GitHub (`archive/refs/heads/main.zip`).
