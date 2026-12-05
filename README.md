@@ -1,6 +1,8 @@
 # Light Up The Town – Mod Injector
 
-One-click installer for the BadSignal-Software UE4SS mods (Multiplayer, Mod Manager, Save Manager, or any repo with the same layout).
+One-click installer for the BadSignal-Software UE4SS mods (Multiplayer, Mod Manager, Save Manager, or any repo with the same layout). -We will add better ui, matching the main game soon.
+
+![preview](Lutt-Mod-Injector/Preview.png)
 
 ## What it does
 1. Finds the game (Steam registry + `libraryfolders.vdf`), or you browse to `...\Binaries\Win64`.
