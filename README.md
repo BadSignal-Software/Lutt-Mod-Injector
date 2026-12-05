@@ -2,7 +2,7 @@
 
 One-click installer for the BadSignal-Software UE4SS mods (Multiplayer, Mod Manager, Save Manager, or any repo with the same layout).
 
--This install is portable, once the exe is built or you install it from Releases (https://github.com/BadSignal-Software/Lutt-Mod-Injector/releases/tag/V4.0) you can move it where-ever or just delete the exe to uninstall it.
+-This install is portable, once the exe is built or you install it from Releases (https://github.com/BadSignal-Software/Lutt-Mod-Injector/releases/tag/V4.0) you can move it where-ever or just delete the exe to uninstall it. Also whenever an update is posted on the mod Repos all you have to do is open the Lutt-Injector and click install/update, which gets the latest updates for mods selected.
 
 ![preview](Preview1.png)
 
