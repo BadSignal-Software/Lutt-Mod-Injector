@@ -12,6 +12,12 @@ One-click installer for the BadSignal-Software UE4SS mods (Multiplayer, Mod Mana
 6. Records every file it wrote in `Win64\luttinjector.json`, so **Uninstall** removes exactly those files.
    Existing `.ini`, `mods.txt` and `mods.json` are never overwritten.
 
+## Look & feel
+The window is styled after the game's main menu: lantern-lit background with drifting dust and a flickering candle, chunky pastel buttons with a cream outline, and mod "cards" instead of a plain list.
+- Files: `CozyUI.cs` (theme, buttons, cards, dialogs) and `MainForm.cs` (layout + button wiring). `Program.cs` (game finder + installer) is the untouched backend.
+- Lettering uses the first installed font of *Ink Free / Segoe Print / Comic Sans MS*. To use any other font (e.g. the game's own), drop it next to the exe as `ui-font.ttf` (or `ui-font.otf`).
+- Colours live at the top of the `Cozy` class in `CozyUI.cs`.
+
 ## Build the exe (from source)
 - **Local:** install the .NET 8 SDK, then run `build.bat` → `dist\LuttInjector.exe` (single self-contained file).
 - **GitHub:** push this folder to a repo; the *Build exe* workflow produces `LuttInjector.exe` as a downloadable artifact.

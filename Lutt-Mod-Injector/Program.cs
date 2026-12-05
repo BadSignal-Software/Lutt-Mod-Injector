@@ -4,6 +4,14 @@ using System.Reflection;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using Microsoft.Win32;
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Net.Http;
+using System.Threading.Tasks;
+using System.Windows.Forms;
+using System.Drawing;
 
 namespace LuttInjector;
 
@@ -39,7 +47,7 @@ static class Program
             Application.ThreadException += (_, e) => Report(e.Exception);
             AppDomain.CurrentDomain.UnhandledException += (_, e) => Report((Exception)e.ExceptionObject);
             ApplicationConfiguration.Initialize();
-            Application.Run(new MainForm());
+            Application.Run(new MainForm());   // plays the intro clip inline, then reveals the mod menu
         }
         catch (Exception ex) { Report(ex); }
     }
@@ -527,191 +535,5 @@ class Installer
             catch { }
         }
         return false;
-    }
-}
-
-// ───────────────────────── UI ─────────────────────────
-class MainForm : Form
-{
-    readonly Config cfg;
-    readonly TextBox pathBox = new() { Dock = DockStyle.Fill };
-    readonly CheckedListBox list = new() { Dock = DockStyle.Fill, CheckOnClick = true, IntegralHeight = false };
-    readonly TextBox logBox = new() { Dock = DockStyle.Fill, Multiline = true, ReadOnly = true, ScrollBars = ScrollBars.Vertical };
-    readonly Label noteLbl = new() { Dock = DockStyle.Fill, AutoSize = false };
-    readonly Button installBtn = new() { Text = "Install / Update", AutoSize = true };
-    readonly Button uninstallBtn = new() { Text = "Uninstall", AutoSize = true };
-    readonly Button ue4ssBtn = new() { Text = "Install / Repair UE4SS", AutoSize = true };
-    readonly Button addBtn = new() { Text = "Add repo…", AutoSize = true };
-    readonly Button launchBtn = new() { Text = "Launch game", AutoSize = true };
-    readonly Button copyBtn = new() { Text = "Copy log", AutoSize = true };
-
-    public MainForm()
-    {
-        Text = "Light Up The Town – Mod Injector";
-        Width = 760; Height = 600; StartPosition = FormStartPosition.CenterScreen;
-
-        cfg = LoadConfig();
-
-        var root = new TableLayoutPanel { Dock = DockStyle.Fill, RowCount = 5, ColumnCount = 1, Padding = new Padding(10) };
-        root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-        root.RowStyles.Add(new RowStyle(SizeType.Percent, 35));
-        root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-        root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-        root.RowStyles.Add(new RowStyle(SizeType.Percent, 65));
-
-        var pathRow = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 3, AutoSize = true };
-        pathRow.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-        pathRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-        pathRow.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-        pathRow.Controls.Add(new Label { Text = "Game folder (…\\Binaries\\Win64):", AutoSize = true, Anchor = AnchorStyles.Left }, 0, 0);
-        pathRow.Controls.Add(pathBox, 1, 0);
-        var browse = new Button { Text = "Browse…", AutoSize = true };
-        browse.Click += (_, _) =>
-        {
-            using var d = new FolderBrowserDialog { Description = "Select the Win64 folder of Light Up The Town" };
-            if (d.ShowDialog() == DialogResult.OK) pathBox.Text = d.SelectedPath;
-        };
-        pathRow.Controls.Add(browse, 2, 0);
-
-        list.SelectedIndexChanged += (_, _) => UpdateNote();
-        var btns = new FlowLayoutPanel { Dock = DockStyle.Fill, AutoSize = true };
-        btns.Controls.AddRange(new Control[] { installBtn, uninstallBtn, ue4ssBtn, addBtn, launchBtn, copyBtn });
-
-        root.Controls.Add(pathRow, 0, 0);
-        root.Controls.Add(list, 0, 1);
-        root.Controls.Add(noteLbl, 0, 2);
-        root.Controls.Add(btns, 0, 3);
-        root.Controls.Add(logBox, 0, 4);
-        Controls.Add(root);
-
-        installBtn.Click += async (_, _) => await Run(install: true);
-        uninstallBtn.Click += async (_, _) => await Run(install: false);
-        ue4ssBtn.Click += async (_, _) => await RunUE4SS();
-        copyBtn.Click += (_, _) => { if (logBox.TextLength > 0) Clipboard.SetText(logBox.Text); };
-        addBtn.Click += (_, _) => AddRepo();
-        launchBtn.Click += (_, _) =>
-            Process.Start(new ProcessStartInfo($"steam://rungameid/{cfg.steamAppId}") { UseShellExecute = true });
-
-        RefreshList();
-        var found = GameLocator.FindWin64(cfg.gameFolderName);
-        if (found != null) { pathBox.Text = found; Log("Found game: " + found); }
-        else Log("Could not auto-detect the game. Use Browse… to pick the Win64 folder.");
-        Log("Tip: run the game once after installing the loader so UE4SS generates its folders.");
-    }
-
-    static Config LoadConfig()
-    {
-        var opts = new JsonSerializerOptions { PropertyNameCaseInsensitive = true };
-        // External mods.json next to the exe overrides the embedded one.
-        var ext = Path.Combine(AppContext.BaseDirectory, "mods.json");
-        string json;
-        if (File.Exists(ext)) json = File.ReadAllText(ext);
-        else
-        {
-            using var s = Assembly.GetExecutingAssembly().GetManifestResourceStream("mods.json")!;
-            using var r = new StreamReader(s);
-            json = r.ReadToEnd();
-        }
-        return JsonSerializer.Deserialize<Config>(json, opts)!;
-    }
-
-    void RefreshList()
-    {
-        list.Items.Clear();
-        foreach (var m in cfg.mods) list.Items.Add(m.name, true);
-    }
-
-    void UpdateNote() =>
-        noteLbl.Text = list.SelectedIndex >= 0
-            ? $"{cfg.mods[list.SelectedIndex].repo}  –  {cfg.mods[list.SelectedIndex].note}"
-            : "";
-
-    static readonly string LogFile = Path.Combine(
-        Path.GetDirectoryName(Environment.ProcessPath) ?? AppContext.BaseDirectory, "LuttInjector.log");
-
-    void Log(string s)
-    {
-        if (InvokeRequired) { Invoke(() => Log(s)); return; }
-        logBox.AppendText(s + Environment.NewLine);
-        try { File.AppendAllText(LogFile, $"[{DateTime.Now:HH:mm:ss}] {s}{Environment.NewLine}"); } catch { }
-    }
-
-    void AddRepo()
-    {
-        var url = Prompt("GitHub repo (owner/repo or full URL):");
-        if (string.IsNullOrWhiteSpace(url)) return;
-        var m = Regex.Match(url, @"(?:github\.com/)?([\w.\-]+/[\w.\-]+?)(?:\.git)?/?$");
-        if (!m.Success) { MessageBox.Show("Couldn't parse that repo."); return; }
-        var repo = m.Groups[1].Value;
-        cfg.mods.Add(new ModDef(repo.Split('/')[1].Replace('-', ' '), repo, "Custom repo"));
-        RefreshList();
-    }
-
-    static string? Prompt(string text)
-    {
-        using var f = new Form { Width = 460, Height = 140, Text = "Add repo", StartPosition = FormStartPosition.CenterParent };
-        var tb = new TextBox { Left = 10, Top = 35, Width = 420 };
-        var ok = new Button { Text = "OK", Left = 355, Top = 65, DialogResult = DialogResult.OK };
-        f.Controls.AddRange(new Control[] { new Label { Text = text, Left = 10, Top = 10, AutoSize = true }, tb, ok });
-        f.AcceptButton = ok;
-        return f.ShowDialog() == DialogResult.OK ? tb.Text : null;
-    }
-
-    async Task Run(bool install)
-    {
-        var win64 = pathBox.Text.Trim();
-        if (!Directory.Exists(win64)) { MessageBox.Show("Pick a valid game Win64 folder first."); return; }
-        if (Process.GetProcessesByName("LightUpTheTown-Win64-Shipping").Length > 0)
-        { MessageBox.Show("Close the game before installing or removing mods."); return; }
-
-        var selected = list.CheckedIndices.Cast<int>().Select(i => cfg.mods[i]).ToList();
-        if (selected.Count == 0) { MessageBox.Show("Tick at least one mod."); return; }
-
-        SetBusy(true);
-        try
-        {
-            var inst = new Installer(win64, Log);
-            if (install)
-            {
-                try { await inst.EnsureUE4SSAsync(force: false); }
-                catch (Exception e) { Log($"ERROR (UE4SS): {e.Message}"); }
-            }
-            var ok = new List<string>(); var failed = new List<string>();
-            foreach (var mod in selected)
-            {
-                try
-                {
-                    if (install) await inst.InstallAsync(mod, cfg.branch);
-                    else inst.Uninstall(mod);
-                    ok.Add(mod.name);
-                }
-                catch (Exception e) { Log($"ERROR ({mod.name}): {e.Message}"); failed.Add(mod.name); }
-            }
-            Log("----- Summary -----");
-            foreach (var n in ok) Log("OK:     " + n);
-            foreach (var n in failed) Log("FAILED: " + n);
-            if (failed.Count > 0)
-                MessageBox.Show("These did NOT install:\n\n" + string.Join("\n", failed) +
-                                "\n\nSee the log window for the reason.", "Some mods failed");
-        }
-        finally { SetBusy(false); }
-    }
-
-    async Task RunUE4SS()
-    {
-        var win64 = pathBox.Text.Trim();
-        if (!Directory.Exists(win64)) { MessageBox.Show("Pick a valid game Win64 folder first."); return; }
-        if (Process.GetProcessesByName("LightUpTheTown-Win64-Shipping").Length > 0)
-        { MessageBox.Show("Close the game first."); return; }
-        SetBusy(true);
-        try { await new Installer(win64, Log).EnsureUE4SSAsync(force: true); }
-        catch (Exception e) { Log($"ERROR (UE4SS): {e.Message}"); }
-        finally { SetBusy(false); }
-    }
-
-    void SetBusy(bool b)
-    {
-        installBtn.Enabled = uninstallBtn.Enabled = ue4ssBtn.Enabled = addBtn.Enabled = !b;
-        UseWaitCursor = b;
     }
 }
