@@ -2,7 +2,7 @@
 
 One-click installer for the BadSignal-Software UE4SS mods (Multiplayer, Mod Manager, Save Manager, or any repo with the same layout).
 
-![preview](preview.png)
+![preview](Lutt-Mod-Injector/preview.png)
 
 ## What it does
 1. Finds the game (Steam registry + `libraryfolders.vdf`), or you browse to `...\Binaries\Win64`.
