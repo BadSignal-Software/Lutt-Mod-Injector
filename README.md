@@ -6,6 +6,10 @@ One-click installer for the BadSignal-Software UE4SS mods (Multiplayer, Mod Mana
 
 ![preview](Preview1.png)
 
+## Info
+
+- A Rust Version is coming soon for improved performance, you can still use the normal version.
+
 ## What it does
 1. Finds the game (Steam registry + `libraryfolders.vdf`), or you browse to `...\Binaries\Win64`.
 2. Downloads each repo from GitHub (`archive/refs/heads/main.zip`).
