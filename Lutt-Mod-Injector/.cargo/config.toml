@@ -1,0 +1,3 @@
+# Statically link the C runtime so the exe is a single self-contained file (no VC++ redistributable needed).
+[target.'cfg(all(windows, target_env = "msvc"))']
+rustflags = ["-C", "target-feature=+crt-static"]

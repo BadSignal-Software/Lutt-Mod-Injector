@@ -18,16 +18,19 @@ One-click installer for the BadSignal-Software UE4SS mods (Multiplayer, Mod Mana
 
 ## Look & feel
 The window is styled after the game's main menu: lantern-lit background with drifting dust and a flickering candle, chunky pastel buttons with a cream outline, and mod "cards" instead of a plain list.
-- Files: `CozyUI.cs` (theme, buttons, cards, dialogs) and `MainForm.cs` (layout + button wiring). `Program.cs` (game finder + installer) is the untouched backend.
-- Lettering uses the first installed font of *Ink Free / Segoe Print / Comic Sans MS*. To use any other font (e.g. the game's own), drop it next to the exe as `ui-font.ttf` (or `ui-font.otf`).
-- Colours live at the top of the `Cozy` class in `CozyUI.cs`.
+- Files: `src/theme.rs` (palette, shapes, glows), `src/app.rs` (layout, painted widgets, dialogs, button wiring), `src/locator.rs` + `src/installer.rs` (game finder and installer backend, same behaviour as before), `src/intro.rs` (intro clip).
+- Lettering uses the bundled Baloo 2 / Fredoka fonts. To use any other font (e.g. the game's own), drop it next to the exe as `ui-font.ttf` (or `ui-font.otf`); `button-font.ttf` likewise replaces the button face.
+- Colours live at the top of `src/theme.rs`.
 
 ## Build the exe (from source)
-- **Local:** install the .NET 8 SDK, then run `build.bat` → `dist\LuttInjector.exe` (single self-contained file).
-- **GitHub:** push this folder to a repo; the *Build exe* workflow produces `LuttInjector.exe` as a downloadable artifact.
+The injector is written in Rust (egui/eframe for the painted UI, `ureq` + `zip` for the GitHub downloads).
+- **Local:** install [Rust](https://rustup.rs) (stable, MSVC toolchain), then run `build.bat` → `dist\LuttInjector.exe`
+  (single self-contained file: fonts, logo, intro clip and `mods.json` are all embedded; no runtime needs installing).
+  Or by hand: `cargo build --release` in the `Lutt-Mod-Injector` folder → `target\release\LuttInjector.exe`.
+- **GitHub:** the *Build exe* workflow (`.github/workflows/build.yml`) runs the tests and produces `LuttInjector.exe` as a downloadable artifact on every push.
 
 ## Adding mods
-Edit `mods.json` (embedded at build time), or drop a `mods.json` next to the exe to override it. The **Add repo…** button also adds one for the session.
+Edit `mods.json` (embedded into the exe at build time), or drop a `mods.json` next to the exe to override it. The **Add repo…** button also adds one for the session.
 
 ## Notes
 - The Multiplayer mod needs Python 3 on PATH (the tool warns if missing).
