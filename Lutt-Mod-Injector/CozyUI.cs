@@ -940,6 +940,48 @@ static class CozyDialog
         f.ShowDialog(owner);
     }
 
+    public static bool Confirm(IWin32Window? owner, string text, string title = "Light Up The Town",
+                                string yesText = "yes", string noText = "not now")
+    {
+        const int W = 500;
+        var font = Cozy.ButtonFace(15f);
+        float measured;
+        using (var probe = Graphics.FromHwnd(IntPtr.Zero))
+            measured = probe.MeasureString(text, font, W - 80).Height;
+        int textH = (int)Math.Ceiling(measured) + 4;
+        int H = 30 + textH + 28 + 50 + 28;
+
+        using var f = NewForm(title, W, H);
+        var canvas = new CozyCanvas { Dock = DockStyle.Fill };
+        int btnY = 30 + textH + 28;
+        var yes = new CozyButton
+        {
+            Text = yesText, Fill = Cozy.Violet, Tilt = -1.2f, FontSize = 20f,
+            Bounds = new Rectangle(W - 32 - 170, btnY, 170, 50)
+        };
+        var no = new CozyButton
+        {
+            Text = noText, Fill = Cozy.Tan, Tilt = 1.2f, FontSize = 20f,
+            Bounds = new Rectangle(W - 32 - 170 - 14 - 150, btnY, 150, 50)
+        };
+        yes.Click += () => f.DialogResult = DialogResult.OK;
+        no.Click += () => f.DialogResult = DialogResult.Cancel;
+        canvas.Widgets.Add(no);
+        canvas.Widgets.Add(yes);
+        canvas.Overlay = (g, _) =>
+        {
+            using var b = new SolidBrush(Cozy.Cream);
+            g.DrawString(text, font, b, new RectangleF(40, 30, W - 80, textH));
+        };
+        f.Controls.Add(canvas);
+        f.KeyDown += (_, e) =>
+        {
+            if (e.KeyCode == Keys.Enter) { e.SuppressKeyPress = true; f.DialogResult = DialogResult.OK; }
+            else if (e.KeyCode == Keys.Escape) { e.SuppressKeyPress = true; f.DialogResult = DialogResult.Cancel; }
+        };
+        return f.ShowDialog(owner) == DialogResult.OK;
+    }
+
     public static string? Prompt(IWin32Window? owner, string title, string label)
     {
         const int W = 540;

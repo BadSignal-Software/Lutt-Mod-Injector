@@ -124,6 +124,56 @@ class MainForm : Form
         Log("Tip: run the game once after installing the loader so UE4SS generates its folders.");
 
         StartIntro();   // overlays the clip on top of the (already-built) menu, then removes itself
+
+        _ = CheckForUpdatesAsync();   // silent background check; only interrupts the user if one is found
+    }
+
+    // ── auto-update ──
+    async Task CheckForUpdatesAsync()
+    {
+        UpdateInfo? info;
+        try
+        {
+            var ver = Assembly.GetExecutingAssembly().GetName().Version ?? new Version(0, 0, 0);
+            info = await Updater.CheckAsync(ver);
+        }
+        catch (Exception e) { Log("Update check failed: " + e.Message); return; }
+        if (info == null) return;
+
+        if (InvokeRequired) { BeginInvoke(() => OfferUpdate(info)); return; }
+        OfferUpdate(info);
+    }
+
+    void OfferUpdate(UpdateInfo info)
+    {
+        Log($"Update available: v{info.Version} (you have {versionText}).");
+        var notes = string.IsNullOrWhiteSpace(info.Notes) ? "" : "\n\n" + Truncate(info.Notes!.Trim(), 240);
+        bool yes = CozyDialog.Confirm(this,
+            $"A new version (v{info.Version}) is available.{notes}\n\nDownload and install it now? " +
+            "The app will close and reopen on the new version.",
+            "Update available");
+        if (!yes) { Log("Update postponed."); return; }
+        _ = DoUpdateAsync(info);
+    }
+
+    static string Truncate(string s, int max) => s.Length <= max ? s : s[..max].TrimEnd() + "…";
+
+    async Task DoUpdateAsync(UpdateInfo info)
+    {
+        SetBusy(true);
+        try
+        {
+            Log($"=== Updating to v{info.Version} ===");
+            await Updater.DownloadAndInstallAsync(info.DownloadUrl, Log);
+            Log("Restarting...");
+            Application.Exit();
+        }
+        catch (Exception e)
+        {
+            Log("ERROR (update): " + e.Message);
+            CozyDialog.Info(this, "Update failed:\n\n" + e.Message, "Update failed");
+        }
+        finally { SetBusy(false); }
     }
 
     protected override void OnHandleCreated(EventArgs e)
