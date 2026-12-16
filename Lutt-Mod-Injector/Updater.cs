@@ -44,18 +44,23 @@ static class Updater
         if (!m.Success || !Version.TryParse(PadVersion(m.Value), out var remoteVersion)) return null;
         if (Normalize(remoteVersion).CompareTo(Normalize(currentVersion)) <= 0) return null;   // up to date
 
+        // Releases now ship two .exe assets side by side (this C# build and the Rust build) - make
+        // sure we only ever offer to replace *this* exe with another C# build, never with the Rust
+        // one, however the assets happen to be ordered in the release.
         string? url = null;
         if (root.TryGetProperty("assets", out var assets))
-            foreach (var asset in assets.EnumerateArray())
-            {
-                var name = asset.TryGetProperty("name", out var n) ? (n.GetString() ?? "") : "";
-                if (name.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
-                {
-                    url = asset.TryGetProperty("browser_download_url", out var u) ? u.GetString() : null;
-                    break;
-                }
-            }
-        if (url == null) return null;   // release exists but has no .exe asset to download yet
+        {
+            var exeAssets = assets.EnumerateArray()
+                .Select(a => (
+                    Name: a.TryGetProperty("name", out var n) ? (n.GetString() ?? "") : "",
+                    Url: a.TryGetProperty("browser_download_url", out var u) ? u.GetString() : null))
+                .Where(a => a.Url != null && a.Name.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
+                .ToList();
+
+            url = exeAssets.FirstOrDefault(a => !a.Name.Contains("rust", StringComparison.OrdinalIgnoreCase)).Url
+                  ?? exeAssets.FirstOrDefault().Url;
+        }
+        if (url == null) return null;   // release exists but has no matching .exe asset to download yet
 
         var notes = root.TryGetProperty("body", out var b) ? b.GetString() : null;
         return new UpdateInfo(remoteVersion, tag, url, notes);

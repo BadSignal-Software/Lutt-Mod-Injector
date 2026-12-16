@@ -248,6 +248,40 @@ class MainForm : Form
         if (introMedia != null) { try { introMedia.Stop(); introMedia.Close(); } catch { } introMedia = null; }
         if (introHost != null) { Controls.Remove(introHost); introHost.Dispose(); introHost = null; }
         if (introTempFile != null) { try { File.Delete(introTempFile); } catch { } introTempFile = null; }
+
+        BeginInvoke(OfferSwitchToRust);   // ask once the menu is actually visible, every launch
+    }
+
+    // ── "try the new Rust version?" prompt ──
+    // We're not planning further feature updates for this C# build (see README), but nobody is
+    // forced to move: this just asks, every time the app is opened, right after the intro clip.
+    // Answering "not now" only dismisses it for this run - it asks again next launch, on purpose.
+    const string RustExeName = "LuttInjectorRust.exe";
+
+    void OfferSwitchToRust()
+    {
+        var exeDir = Path.GetDirectoryName(Environment.ProcessPath) ?? AppContext.BaseDirectory;
+        var rustExe = Path.Combine(exeDir, RustExeName);
+        if (!File.Exists(rustExe)) return;   // only offer it if it's actually sitting right there
+
+        bool yes = CozyDialog.Confirm(this,
+            "There's a new Rust version of this injector now. It's faster to start and is where " +
+            "new features will land going forward - this C# build will keep working, but won't get " +
+            "new features.\n\nYou don't have to switch. Want to give the Rust version a try?",
+            "Try the new Rust version?",
+            yesText: "switch to rust", noText: "not now, stay on C#");
+        if (!yes) { Log("Staying on the C# build for now."); return; }
+
+        try
+        {
+            Process.Start(new ProcessStartInfo(rustExe) { UseShellExecute = true, WorkingDirectory = exeDir });
+            Application.Exit();
+        }
+        catch (Exception ex)
+        {
+            Log("Could not launch the Rust version: " + ex.Message);
+            CozyDialog.Info(this, "Could not launch the Rust version:\n\n" + ex.Message, "Launch failed");
+        }
     }
 
     protected override void OnFormClosed(FormClosedEventArgs e)
