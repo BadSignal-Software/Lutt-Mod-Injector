@@ -5,6 +5,11 @@ A from-scratch Rust rewrite of `LuttInjector.exe`. Does the same job, reads/writ
 ship **side by side** with the original C# build, not replace it outright — the two are
 fully interchangeable on the same game install (see "Two engines, one install" below).
 
+## Versions
+
+Lutt-Mod-Injector = C# Version
+lutt-injector-rs = Rust Version
+
 ## What it does
 
 Identical behaviour to the C# build (`Program.cs`), ported module-for-module:
