@@ -1,39 +1,61 @@
-# Light Up The Town – Mod Injector
+# Lutt-Mod-Injector — Rust rewrite + C# "try Rust?" patch
 
-One-click installer for the BadSignal-Software UE4SS mods (Multiplayer, Mod Manager, Save Manager, or any repo with the same layout).
+Two things in this folder:
 
--This install is portable, once the exe is built or you install it from Releases (https://github.com/BadSignal-Software/Lutt-Mod-Injector/releases/tag/V4.0) you can move it where-ever or just delete the exe to uninstall it. Also whenever an update is posted on the mod Repos all you have to do is open the Lutt-Injector and click install/update, which gets the latest updates for mods selected.
+```
+lutt-injector-rs/      Full Rust rewrite of LuttInjector.exe (new Cargo project)
+csharp-patches/         Two patched files from the existing C# repo
+README.md               This file
+```
 
-![preview](Preview1.png)
+## 1. `lutt-injector-rs/` — the Rust rewrite
 
-## Info
+A complete, from-scratch Rust rewrite of the injector: same game-finding, download,
+merge, enable, and uninstall logic as `Program.cs`, plus a `Settings` panel to pick
+**Rust or C#** as the active engine. See `lutt-injector-rs/README.md` for build
+instructions, the full file-by-file breakdown, and the two spots where it's
+deliberately simplified vs. the C# build (inline intro video, tilted buttons — both
+noted with exactly where to extend them if you want pixel parity later).
 
-- A Rust Version is coming soon for improved performance, you can still use the normal version.
+It's been tested as far as this sandbox allows: `config.rs`, `locator.rs`,
+`manifest.rs`, and all of `installer.rs`'s non-network logic (the tricky part — repo
+layout detection, tree-merging, enabling, uninstalling) have unit + integration tests,
+and all **21 pass**. The GUI (`eframe`/`egui`) and networking (`reqwest`) code couldn't
+be compiled in this sandbox (it only has an old Rust 1.75 toolchain; those crates need
+a current one) — run `cargo build --release` on your own machine to compile for real.
+If anything doesn't compile cleanly, it'll be something small (an egui API name that
+drifted a point release); ping me with the error and I'll fix it fast.
 
-## What it does
-1. Finds the game (Steam registry + `libraryfolders.vdf`), or you browse to `...\Binaries\Win64`.
-2. Downloads each repo from GitHub (`archive/refs/heads/main.zip`).
-3. Installs `dwmapi.dll` (the UE4SS loader) if it isn't already there.
-4. Unpacks any `.zip` in the repo (e.g. `MultiplayerMod9.zip`, `ModManager.zip`) and auto-detects the layout:
-   `ue4ss/` folder, `Mods/` folder, or a bare mod folder (has `Scripts/`, `enabled.txt` or `modmanager.json`).
-5. Enables new mods that ship a `modmanager.json` by writing `enabled.txt` (existing mods keep their on/off state).
-6. Records every file it wrote in `Win64\luttinjector.json`, so **Uninstall** removes exactly those files.
-   Existing `.ini`, `mods.txt` and `mods.json` are never overwritten.
+To build: install a current Rust toolchain, then from inside `lutt-injector-rs/`:
 
-## Look & feel
-The window is styled after the game's main menu: lantern-lit background with drifting dust and a flickering candle, chunky pastel buttons with a cream outline, and mod "cards" instead of a plain list.
-- Files: `CozyUI.cs` (theme, buttons, cards, dialogs) and `MainForm.cs` (layout + button wiring). `Program.cs` (game finder + installer) is the untouched backend.
-- Lettering uses the first installed font of *Ink Free / Segoe Print / Comic Sans MS*. To use any other font (e.g. the game's own), drop it next to the exe as `ui-font.ttf` (or `ui-font.otf`).
-- Colours live at the top of the `Cozy` class in `CozyUI.cs`.
+```
+cargo test            # run the 21 unit/integration tests
+cargo build --release # -> target/release/LuttInjectorRust.exe
+```
 
-## Build the exe (from source)
-- **Local:** install the .NET 8 SDK, then run `build.bat` → `dist\LuttInjector.exe` (single self-contained file).
-- **GitHub:** push this folder to a repo; the *Build exe* workflow produces `LuttInjector.exe` as a downloadable artifact.
+## 2. `csharp-patches/` — the "try the new Rust version?" prompt
 
-## Adding mods
-Edit `mods.json` (embedded at build time), or drop a `mods.json` next to the exe to override it. The **Add repo…** button also adds one for the session.
+Two full files, ready to drop over their namesakes in `Lutt-Mod-Injector/`:
 
-## Notes
-- The Multiplayer mod needs Python 3 on PATH (the tool warns if missing).
-- Run the game once after installing the loader so UE4SS creates its folders.
-- Close the game before installing/uninstalling.
+- **`MainForm.cs`** — added `OfferSwitchToRust()`, called every launch right after the
+  intro clip finishes. If `LuttInjectorRust.exe` is sitting next to the C# exe, it shows
+  a dismissible prompt ("switch to rust" / "not now, stay on C#"). Saying no does
+  nothing permanent — it asks again next launch, by design, since nobody's forced to
+  switch. If the Rust exe isn't there, it says nothing.
+- **`Updater.cs`** — small but important fix: now that a release ships *two* `.exe`
+  assets, the old "grab the first `.exe` in the release" logic could have picked the
+  Rust build and had the C# app try to overwrite itself with it. It now explicitly
+  skips any asset with "rust" in the name.
+
+Nothing else in the C# app changed — `Program.cs`, `CozyUI.cs`, `mods.json`, etc. are
+untouched, so the C# build keeps working exactly as before.
+
+## Release layout going forward
+
+Ship both executables in one GitHub release:
+
+- `LuttInjector.exe` — the existing C# build (unchanged name, patched as above)
+- `LuttInjectorRust.exe` — this new Rust build
+
+Both read/write the same `mods.json` and `Win64\luttinjector.json`, so a user can
+switch engines via Settings at any time without losing track of what's installed.
