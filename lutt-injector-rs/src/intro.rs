@@ -24,15 +24,14 @@ fn frames(mut bytes: &[u8]) -> impl Iterator<Item = &[u8]> {
 }
 
 pub struct Intro {
-    started: Option<Instant>,
+    deadline: Option<Instant>,
     receiver: Receiver<egui::ColorImage>,
     texture: Option<egui::TextureHandle>,
-    displayed: usize,
 }
 
 impl Intro {
     pub fn new(_: &egui::Context) -> Self {
-        let (sender, receiver) = sync_channel(3);
+        let (sender, receiver) = sync_channel(8);
         std::thread::spawn(move || {
             for frame in frames(CLIP) {
                 let Ok(image) =
@@ -51,10 +50,9 @@ impl Intro {
             }
         });
         Self {
-            started: None,
+            deadline: None,
             receiver,
             texture: None,
-            displayed: 0,
         }
     }
     pub fn ui(&mut self, ctx: &egui::Context) -> bool {
@@ -66,28 +64,28 @@ impl Intro {
         }) {
             return true;
         }
-        let elapsed = self.started.map_or(0., |s| s.elapsed().as_secs_f64());
-        if elapsed >= 20. {
-            return true;
-        }
-        let wanted = (elapsed * FPS) as usize + 1;
-        let mut next = None;
-        while self.displayed < wanted {
+        // Advance at most once per presentation. A delayed render must not
+        // discard the decoded frames waiting in the bounded queue.
+        let now = Instant::now();
+        let due = self.deadline.unwrap_or(now);
+        if now >= due {
             match self.receiver.try_recv() {
                 Ok(image) => {
-                    next = Some(image);
-                    self.displayed += 1;
+                    let period = Duration::from_secs_f64(1. / FPS);
+                    self.deadline = Some(if now.duration_since(due) > period {
+                        now + period
+                    } else {
+                        due + period
+                    });
+                    if let Some(texture) = &mut self.texture {
+                        texture.set_partial([0, 0], image, egui::TextureOptions::LINEAR);
+                    } else {
+                        self.texture =
+                            Some(ctx.load_texture("intro", image, egui::TextureOptions::LINEAR));
+                    }
                 }
-                Err(TryRecvError::Empty) => break,
+                Err(TryRecvError::Empty) => (),
                 Err(TryRecvError::Disconnected) => return true,
-            }
-        }
-        if let Some(image) = next {
-            self.started.get_or_insert_with(Instant::now);
-            if let Some(texture) = &mut self.texture {
-                texture.set(image, egui::TextureOptions::LINEAR);
-            } else {
-                self.texture = Some(ctx.load_texture("intro", image, egui::TextureOptions::LINEAR));
             }
         }
         egui::CentralPanel::default()
@@ -105,7 +103,8 @@ impl Intro {
                     );
                 }
             });
-        ctx.request_repaint_after(Duration::from_millis(12));
+        // Follow display vsync during playback instead of adding a timer to each render.
+        ctx.request_repaint();
         false
     }
 }
@@ -129,4 +128,31 @@ pub(crate) fn load_logo_image() -> egui::ColorImage {
         }
         Err(_) => egui::ColorImage::new([1, 1], egui::Color32::TRANSPARENT),
     }
+}
+
+#[test]
+#[ignore = "real-time playback check"]
+fn playback_timing() {
+    let ctx = egui::Context::default();
+    let mut intro = Intro::new(&ctx);
+    let start = Instant::now();
+    let mut count = 0;
+    let mut done = false;
+    while !done && start.elapsed().as_secs() < 40 {
+        let output = ctx.run(Default::default(), |ctx| {
+            done = intro.ui(ctx);
+        });
+        for (_, delta) in output.textures_delta.set {
+            if delta.image.size() == [960, 540] {
+                if count > 0 {
+                    assert_eq!(delta.pos, Some([0, 0]));
+                }
+                count += 1;
+            }
+        }
+        std::thread::sleep(Duration::from_millis(3));
+    }
+    println!("{} video frames in {:?}", count, start.elapsed());
+    assert!(done);
+    assert_eq!(count, 375);
 }

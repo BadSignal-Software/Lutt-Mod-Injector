@@ -30,15 +30,10 @@ static class Program
     [STAThread]
     static void Main()
     {
-        var crashLog = Path.Combine(
-            Path.GetDirectoryName(Environment.ProcessPath) ?? AppContext.BaseDirectory, "LuttInjector-crash.log");
-
-        void Report(Exception ex)
+        static void Report(Exception ex)
         {
-            try { File.WriteAllText(crashLog, ex.ToString()); } catch { }
-            MessageBox.Show("Light Up The Town Mod Injector hit an error:\n\n" + ex.Message +
-                            "\n\nFull details saved to:\n" + crashLog, "LuttInjector",
-                            MessageBoxButtons.OK, MessageBoxIcon.Error);
+            MessageBox.Show("Light Up The Town Mod Injector hit an error.\n\n" + ex,
+                            "LuttInjector", MessageBoxButtons.OK, MessageBoxIcon.Error);
         }
 
         try

@@ -1,8 +1,4 @@
-//! Configuration: the mod catalogue (mods.json) and the app's own settings.json.
-//!
-//! Mirrors the C# `ModDef` / `Config` records in the original Program.cs, plus a new
-//! `Settings` struct (not present in the C# version) that remembers which engine
-//! (Rust or C#) the user prefers.
+//! Mod catalogue and EXE-attached game preferences.
 
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
@@ -63,8 +59,7 @@ impl Default for Engine {
     }
 }
 
-/// Persisted app settings. Lives at `settings.json` next to the exe so it survives
-/// updates and is easy for a user to hand-edit or delete if something goes wrong.
+/// Game preferences in the LuttSettings NTFS stream on the EXE.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -83,26 +78,63 @@ impl Default for Settings {
 }
 
 impl Settings {
-    fn path(exe_dir: &Path) -> PathBuf {
-        exe_dir.join("settings.json")
+    fn stream(exe: &Path) -> PathBuf {
+        let mut path = exe.as_os_str().to_owned();
+        path.push(":LuttSettings");
+        path.into()
     }
 
-    pub fn load(exe_dir: &Path) -> Settings {
-        let p = Self::path(exe_dir);
-        fs::read_to_string(&p)
+    fn read(path: &Path) -> Option<Self> {
+        serde_json::from_slice(&fs::read(path).ok()?).ok()
+    }
+
+    pub fn load(exe_dir: &Path) -> Self {
+        std::env::current_exe()
             .ok()
-            .and_then(|s| serde_json::from_str(&s).ok())
+            .and_then(|exe| Self::read(&Self::stream(&exe)))
+            // Read legacy preferences without creating or overwriting the sidecar.
+            .or_else(|| Self::read(&exe_dir.join("settings.json")))
             .unwrap_or_default()
     }
 
-    pub fn save(&self, exe_dir: &Path) -> Result<()> {
-        let p = Self::path(exe_dir);
-        let json = serde_json::to_string_pretty(self)?;
-        fs::write(&p, json).with_context(|| format!("writing {}", p.display()))?;
+    fn save_to(&self, exe: &Path) -> Result<()> {
+        let stream = Self::stream(exe);
+        let bytes = serde_json::to_vec(self)?;
+        if fs::read(&stream).ok().as_ref() != Some(&bytes) {
+            fs::write(&stream, &bytes)
+                .context("saving game preferences requires a writable NTFS drive")?;
+        }
         Ok(())
+    }
+
+    pub fn save(&self) -> Result<()> {
+        self.save_to(&std::env::current_exe()?)
     }
 }
 
+#[cfg(windows)]
+#[test]
+fn preferences_preserve_executable_and_lighting() {
+    let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+    fs::create_dir(&dir).unwrap();
+    let exe = dir.join("LuttInjectorRust.exe");
+    fs::write(&exe, b"fixture").unwrap();
+    let bulbs = dir.join("LuttInjectorRust.exe:LuttLights");
+    fs::write(&bulbs, b"lighting").unwrap();
+    let legacy = dir.join("settings.json");
+    fs::write(&legacy, br#"{"engine":"Rust","win64_path":"Example"}"#).unwrap();
+    let prefs = Settings::load(&dir);
+    assert_eq!(prefs.win64_path.as_deref(), Some("Example"));
+    fs::remove_file(legacy).unwrap();
+    prefs.save_to(&exe).unwrap();
+    let restored = Settings::read(&Settings::stream(&exe)).unwrap();
+    assert_eq!(restored.win64_path, prefs.win64_path);
+    assert_eq!(fs::read(&exe).unwrap(), b"fixture");
+    assert_eq!(fs::read(bulbs).unwrap(), b"lighting");
+    assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+    fs::remove_file(exe).unwrap();
+    fs::remove_dir(dir).unwrap();
+}
 #[cfg(test)]
 mod tests {
     use super::*;

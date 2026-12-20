@@ -46,15 +46,23 @@ For a permanent entry, copy the [bundled catalogue](lutt-injector-rs/mods.json) 
 
 Use `folder` for a bare mod that needs a specific directory name. Repositories can also contain a `ue4ss` or `Mods` tree.
 
+## Christmas lights
+
+Open **settings** beside the BadSignal logo and GitHub button at the bottom right of either app. Choose Classic, Round or Icicle bulbs. Choose **Steady** (default), **Twinkle**, **Flash** or **Rainbow**. Rainbow moves a full spectrum around the border and leaves your selected palette intact for the other effects. Flash alternates two groups of bulbs every 0.8 seconds. Turn off the lights to hide the border.
+
+**Festive**, **Warm white** and **Frost** are fixed presets. Select **Custom** to edit the four swatches. Your custom colours stay saved when you try a preset.
+
+Close Settings to save. On a writable NTFS drive each app stores lighting preferences in the `LuttLights` data stream attached to its executable. When the two executables share a folder, both read the most recent preferences on startup. Older `lights.json` files are read only as a fallback. Rust also reads a legacy `settings.json` if no valid game preferences are attached. Neither build creates a settings file beside the EXE. Replacing the executables or transferring them through a ZIP archive can reset the saved path and lights.
+
 ## Choose a build
 
 | | [Rust](lutt-injector-rs/) | [C#](Lutt-Mod-Injector/) |
 | --- | --- | --- |
 | Executable | `LuttInjectorRust.exe` | `LuttInjector.exe` |
 | Interface | egui, skippable video intro | WinForms, video intro |
-| Preferences | Remembers the game path in `settings.json` | Detects the game on startup |
+| Preferences | Remembers the game path in the `LuttSettings` NTFS stream on the EXE | Detects the game on startup |
 
-To open the original app from Rust, keep both executables together and choose **settings → C# → launch C# version**. This opens a separate application. Finish any operation before switching.
+Keep both executables together. Open **Settings** and choose **switch to Rust** or **switch to C#** to launch the other app and close the current window. Choose **stay** to save your settings and continue in the current app. Switching is disabled during installs.
 
 ## Build from source
 

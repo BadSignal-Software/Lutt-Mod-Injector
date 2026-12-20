@@ -27,4 +27,4 @@ From this directory, run `cargo test --locked` and `cargo run --locked`. The app
 - Check an invalid folder and an empty selection before testing a real install. Both should stop before downloading.
 - For installer changes, use a disposable game copy. Check existing configuration files, shared mod files and the `Installed` entries in `luttinjector.json` before and after uninstalling.
 
-The Rust build stores preferences in `settings.json` beside the executable. Worker messages are appended to `LuttInjector.log` when that folder is writable.
+Rust stores the game path in the `LuttSettings` NTFS stream attached to the executable. A legacy `settings.json` is read only when the stream is missing or invalid. The log stays in memory. Use **copy log** before closing the app to keep a copy.

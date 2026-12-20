@@ -9,7 +9,7 @@ pub fn is_game_running() -> bool {
     // `tasklist /FI "IMAGENAME eq <name>.exe"` prints a "no tasks" message when nothing
     // matches and a table row (containing the exe name) when something does; checking
     // for the name in stdout avoids needing a CSV parser for one yes/no check.
-    let Ok(output) = std::process::Command::new("tasklist")
+    let Ok(output) = crate::helper_command("tasklist")
         .args(["/FI", &format!("IMAGENAME eq {GAME_PROCESS_NAME}.exe"), "/NH"])
         .output()
     else {
