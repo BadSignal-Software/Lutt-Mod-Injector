@@ -1,6 +1,6 @@
 [package]
 name = "lutt_injector"
-version = "4.0.0"
+version = "5.0.0"
 edition = "2021"
 description = "Light Up The Town - Mod Injector (Rust rewrite)"
 
