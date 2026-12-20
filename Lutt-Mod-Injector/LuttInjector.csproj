@@ -10,7 +10,7 @@
     <RootNamespace>LuttInjector</RootNamespace>
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <ApplicationIcon>Assets/app-icon.ico</ApplicationIcon>
-    <Version>4.0.0</Version>
+    <Version>5.0.0</Version>
 
     <!-- Standalone: one exe, no .NET install needed, no extra files -->
     <RuntimeIdentifier>win-x64</RuntimeIdentifier>
