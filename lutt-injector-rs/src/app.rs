@@ -1,4 +1,4 @@
-use crate::config::{Config, Engine, ModDef, Settings};
+use crate::config::{Config, ModDef, Settings};
 use crate::csharp_bridge;
 use crate::events::AppEvent;
 use crate::installer::Installer;
@@ -20,6 +20,8 @@ pub struct App {
     exe_dir: PathBuf,
     cfg: Config,
     settings: Settings,
+    lights: crate::lights::Lights,
+    lights_dirty: bool,
     mods: Vec<ModRow>,
 
     win64_input: String,
@@ -62,6 +64,7 @@ impl App {
                 mods: Vec::new(),
             }
         });
+        let lights = crate::lights::Lights::load(&exe_dir);
         let settings = Settings::load(&exe_dir);
 
         let mods = cfg
@@ -96,10 +99,12 @@ impl App {
 
         // Silent background update check; only interrupts the user if something newer exists.
         {
+            let wake = cc.egui_ctx.clone();
             let tx = tx.clone();
             std::thread::spawn(move || {
                 if let Ok(Some(info)) = updater::check(current_version()) {
                     let _ = tx.send(AppEvent::UpdateAvailable(info));
+                    wake.request_repaint();
                 }
             });
         }
@@ -108,6 +113,8 @@ impl App {
             exe_dir,
             cfg,
             settings,
+            lights,
+            lights_dirty: false,
             mods,
             win64_input,
             log_lines,
@@ -132,16 +139,7 @@ impl App {
     }
 
     fn push_log(&mut self, s: impl Into<String>) {
-        let line = s.into();
-        use std::io::Write;
-        if let Ok(mut file) = std::fs::OpenOptions::new()
-            .append(true)
-            .create(true)
-            .open(self.exe_dir.join("LuttInjector.log"))
-        {
-            let _ = writeln!(file, "{line}");
-        }
-        self.log_lines.push(line);
+        self.log_lines.push(s.into());
     }
 
     fn drain_events(&mut self) {
@@ -190,7 +188,9 @@ impl App {
         }
 
         self.settings.win64_path = Some(self.win64_input.trim().to_string());
-        let _ = self.settings.save(&self.exe_dir);
+        if let Err(e) = self.settings.save() {
+            self.push_log(format!("WARNING: Could not remember the game path: {e:#}"));
+        }
 
         self.busy = true;
         let tx = self.tx.clone();
@@ -335,15 +335,7 @@ impl App {
                     );
                 };
                 let y = scene(ui, self.busy, &self.version_text);
-                if ui
-                    .put(
-                        rect(w - 124., 36., 92., 26.),
-                        egui::Button::new("settings").frame(false),
-                    )
-                    .clicked()
-                {
-                    self.settings_open = true;
-                }
+                self.lights.paint(ui);
                 label(ui, y, r"game folder  (…\Binaries\Win64)");
                 let y = y + 26.;
                 let path = rect(32., y, w - 238., 48.);
@@ -352,7 +344,7 @@ impl App {
                     path.shrink2(vec2(22., 12.)),
                     egui::TextEdit::singleline(&mut self.win64_input)
                         .frame(false)
-                        .font(FontId::proportional(14.))
+                        .font(FontId::new(14., egui::FontFamily::Name("body".into())))
                         .desired_width(f32::INFINITY)
                         .hint_text(r"…\Binaries\Win64"),
                 );
@@ -413,10 +405,7 @@ impl App {
                                     if selected {
                                         Stroke::new(3.0_f32, CREAM)
                                     } else {
-                                        Stroke::new(
-                                            2.0_f32,
-                                            Color32::from_rgba_unmultiplied(214, 198, 180, 110),
-                                        )
+                                        Stroke::new(2.0_f32, Color32::from_rgb(111, 96, 99))
                                     },
                                 );
                                 let b = r.left_center() + vec2(33., 0.);
@@ -474,7 +463,9 @@ impl App {
                         .show(ui, |ui| {
                             for line in &self.log_lines {
                                 ui.label(
-                                    egui::RichText::new(line).color(log_color(line)).size(12.67),
+                                    egui::RichText::new(line).color(log_color(line)).font(
+                                        FontId::new(13., egui::FontFamily::Name("body".into())),
+                                    ),
                                 );
                             }
                         });
@@ -512,7 +503,18 @@ impl App {
                         }
                     }
                 }
-                let badge = rect(w - 168., h - 50., 34., 34.);
+                let badge = rect(w - 286., h - 50., 34., 34.);
+                if action(
+                    ui,
+                    rect(badge.right() + 10., badge.top(), 108., badge.height()),
+                    "settings",
+                    LAVENDER,
+                    0.,
+                    15.,
+                    true,
+                ) {
+                    self.settings_open = true;
+                }
                 ui.painter().image(
                     self.logo.id(),
                     badge,
@@ -621,71 +623,67 @@ impl App {
 
     fn settings_window(&mut self, ctx: &egui::Context) {
         let mut open = self.settings_open;
+        let mut switch = false;
+        let mut done = false;
         egui::Window::new("Settings")
             .collapsible(false)
             .resizable(false)
             .open(&mut open)
-            .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
+            .frame(
+                egui::Frame::window(&ctx.style())
+                    .fill(theme::CARD)
+                    .rounding(20.)
+                    .inner_margin(18.)
+                    .stroke(egui::Stroke::new(2.0_f32, theme::CREAM_DIM)),
+            )
+            .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
             .show(ctx, |ui| {
-                ui.label(egui::RichText::new("Installer engine").strong());
+                let before = self.lights.clone();
+                self.lights.settings(ui);
+                if before != self.lights {
+                    self.lights_dirty = true;
+                    ctx.request_repaint();
+                }
+                let available = csharp_bridge::csharp_available(&self.exe_dir);
                 ui.label(
-                    egui::RichText::new(
-                        "Both builds read and write the same luttinjector.json manifest, so switching \
-                         engines never loses track of what's installed.",
-                    )
-                    .color(theme::MUTED)
-                    .size(12.0),
+                    egui::RichText::new("Running Rust")
+                        .size(16.)
+                        .color(theme::CREAM_DIM),
                 );
-                ui.add_space(8.0);
-
-                let mut changed = false;
-                changed |= ui
-                    .radio_value(&mut self.settings.engine, Engine::Rust, "Rust (this app)")
-                    .changed();
-                changed |= ui
-                    .radio_value(&mut self.settings.engine, Engine::CSharp, "C# (original build)")
-                    .changed();
-                if changed {
-                    let _ = self.settings.save(&self.exe_dir);
+                if !available {
+                    ui.label("Place LuttInjector.exe beside this app to switch.");
                 }
-
-                ui.add_space(10.0);
-                if self.settings.engine == Engine::CSharp {
-                    if csharp_bridge::csharp_available(&self.exe_dir) {
-                        if theme::cozy_button(ui, "launch C# version", theme::OLIVE, true).clicked() {
-                            match csharp_bridge::launch_csharp(&self.exe_dir) {
-                                Ok(_) => self.push_log(format!(
-                                    "Launched {}.",
-                                    csharp_bridge::CSHARP_EXE_NAME
-                                )),
-                                Err(e) => self.push_log(format!("Could not launch the C# build: {e}")),
-                            }
-                        }
-                        ui.label(
-                            egui::RichText::new(
-                                "Note: the C# build is no longer actively updated, but it keeps working \
-                                 and stays fully supported for existing installs.",
-                            )
-                            .color(theme::MUTED)
-                            .size(12.0),
-                        );
-                    } else {
-                        ui.colored_label(
-                            theme::LOG_WARNING,
-                            format!(
-                                "{} wasn't found next to this exe. Download the full release zip (it ships both builds) to get it back.",
-                                csharp_bridge::CSHARP_EXE_NAME
-                            ),
-                        );
-                    }
-                }
-
-                ui.add_space(12.0);
-                if ui.button("close").clicked() {
-                    self.settings_open = false;
-                }
+                ui.horizontal(|ui| {
+                    let (r, _) =
+                        ui.allocate_exact_size(egui::vec2(242., 48.), egui::Sense::hover());
+                    switch = theme::action(
+                        ui,
+                        r,
+                        "switch to C#",
+                        theme::OLIVE,
+                        -0.8,
+                        17.,
+                        available && !self.busy,
+                    );
+                    let (r, _) =
+                        ui.allocate_exact_size(egui::vec2(242., 48.), egui::Sense::hover());
+                    done = theme::action(ui, r, "stay on Rust", theme::VIOLET, 0.8, 17., true);
+                });
             });
-        self.settings_open = open && self.settings_open;
+        self.settings_open = open && !done && !switch;
+        if !self.settings_open && self.lights_dirty {
+            if let Err(e) = self.lights.save() {
+                self.last_error_popup = Some(format!("Could not save lights: {e}"));
+                return;
+            }
+            self.lights_dirty = false;
+        }
+        if switch {
+            match csharp_bridge::launch_csharp(&self.exe_dir) {
+                Ok(_) => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+                Err(e) => self.last_error_popup = Some(format!("Could not launch C#: {e}")),
+            }
+        }
     }
 }
 
@@ -707,6 +705,7 @@ impl eframe::App for App {
             let done = intro.ui(ctx);
             if done {
                 self.intro = None;
+                self.main_ui(ctx);
                 ctx.request_repaint();
             }
             return;
@@ -742,7 +741,15 @@ impl eframe::App for App {
         }
     }
 
+    fn clear_color(&self, _: &egui::Visuals) -> [f32; 4] {
+        egui::Rgba::from(theme::BG_TOP).to_array()
+    }
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
-        let _ = self.settings.save(&self.exe_dir);
+        if self.lights_dirty {
+            let _ = self.lights.save();
+        }
+        if self.settings.win64_path.is_some() {
+            let _ = self.settings.save();
+        }
     }
 }

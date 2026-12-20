@@ -11,7 +11,7 @@
 use anyhow::{anyhow, Context, Result};
 use regex::Regex;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::Duration;
 
 const REPO: &str = "BadSignal-Software/Lutt-Mod-Injector";
@@ -71,20 +71,10 @@ pub fn check(current_version: (u64, u64, u64)) -> Result<Option<UpdateInfo>> {
             let url = a["browser_download_url"].as_str()?;
             Some((name.to_string(), url.to_string()))
         })
-        // Prefer an asset that's clearly the Rust build; fall back to any .exe.
+        // A C#-only release must never replace this build.
         .find(|(name, _)| {
             let lower = name.to_ascii_lowercase();
-            lower.ends_with(".exe") && (lower.contains("rust") || lower.contains("luttinjectorrust"))
-        })
-        .or_else(|| {
-            json["assets"].as_array().into_iter().flatten().find_map(|a| {
-                let name = a["name"].as_str()?;
-                if name.to_ascii_lowercase().ends_with(".exe") {
-                    Some((name.to_string(), a["browser_download_url"].as_str()?.to_string()))
-                } else {
-                    None
-                }
-            })
+            lower.ends_with(".exe") && lower.contains("rust")
         })
         .map(|(_, url)| url);
 

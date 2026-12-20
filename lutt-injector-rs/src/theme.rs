@@ -57,12 +57,16 @@ pub fn install(ctx: &egui::Context) {
         .families
         .get_mut(&egui::FontFamily::Proportional)
         .unwrap();
+    let body = family.clone();
     family.insert(0, "button".into());
     let mut titles = family.clone();
     titles.insert(0, "title".into());
     fonts
         .families
         .insert(egui::FontFamily::Name("title".into()), titles);
+    fonts
+        .families
+        .insert(egui::FontFamily::Name("body".into()), body);
     ctx.set_fonts(fonts);
     let mut style = (*ctx.style()).clone();
     let mut visuals = egui::Visuals::dark();
@@ -119,24 +123,42 @@ pub fn scene(ui: &egui::Ui, busy: bool, version: &str) -> f32 {
     let r = ui.max_rect();
     let mut mesh = egui::Mesh::default();
     for (point, color) in [
-        (r.left_top(), BG_TOP),
-        (r.right_top(), BG_TOP),
-        (r.right_bottom(), BG_BOTTOM),
-        (r.left_bottom(), BG_BOTTOM),
+        (r.left_top(), Color32::from_rgb(24, 14, 21)),
+        (r.right_top(), Color32::from_rgb(22, 14, 23)),
+        (r.right_bottom(), Color32::from_rgb(13, 9, 24)),
+        (r.left_bottom(), Color32::from_rgb(15, 10, 21)),
     ] {
         mesh.colored_vertex(point, color);
     }
     mesh.add_triangle(0, 1, 2);
     mesh.add_triangle(0, 2, 3);
     p.add(mesh);
+    // Interpolate a single soft gradient instead of stacking translucent discs.
     let glow = |center: egui::Pos2, radius: f32, c: Color32, alpha: u8| {
-        for i in 1..=20 {
-            p.circle_filled(
-                center,
-                radius * i as f32 / 20.,
-                Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), alpha / 20),
-            );
+        let mut m = egui::Mesh::default();
+        let tint = |a: u8| {
+            let channel = |v: u8| ((v as u16 * a as u16 + 127) / 255) as u8;
+            Color32::from_rgba_premultiplied(channel(c.r()), channel(c.g()), channel(c.b()), a)
+        };
+
+        const N: u32 = 48;
+        for ring in 0..=6 {
+            let f = ring as f32 / 6.;
+            let color = tint((alpha as f32 * (1. - f * f * (3. - 2. * f))) as u8);
+            for j in 0..N {
+                let dir = egui::Vec2::angled(std::f32::consts::TAU * j as f32 / N as f32);
+                m.colored_vertex(center + dir * radius * f, color);
+                if ring > 0 {
+                    let a = ring * N + j;
+                    let b = ring * N + (j + 1) % N;
+                    m.add_triangle(a - N, a, b);
+                    if ring > 1 {
+                        m.add_triangle(a - N, b, b - N);
+                    }
+                }
+            }
         }
+        p.add(m);
     };
     let s = r.width().min(r.height());
     for (x, y, radius, c, a) in [
@@ -155,7 +177,21 @@ pub fn scene(ui: &egui::Ui, busy: bool, version: &str) -> f32 {
             pos2(x * r.width(), y * r.height()),
             s * radius,
             Color32::from_rgb(c[0], c[1], c[2]),
-            a,
+            a / 3,
+        );
+    }
+    // Keep the idle scene independent of frame timing.
+    for i in 0..30 {
+        let phase = i as f32 * 2.39996;
+        let x = (i * 137 % 997) as f32 / 997. * r.width() + 5. * phase.sin();
+        let y = ((i * 197 % 991) as f32 / 991. * r.height()).rem_euclid(r.height().max(1.));
+        let point = pos2(x, y);
+        let alpha = (28. + 19. * phase.sin()) as u8;
+        glow(point, 5., Color32::from_rgb(255, 186, 94), alpha / 2);
+        ui.painter().circle_filled(
+            point,
+            1.3,
+            Color32::from_rgba_premultiplied(alpha, alpha * 3 / 4, alpha / 3, alpha),
         );
     }
     let title = "Lıght Up The Town";
@@ -178,7 +214,7 @@ pub fn scene(ui: &egui::Ui, busy: bool, version: &str) -> f32 {
         32. + (width("L") + width("Lı")) / 2.,
         14. + bounds.height() * 0.31,
     );
-    let t = ui.input(|i| i.time) as f32;
+    let t = 0.0_f32;
     let h = bounds.height() * 0.30 * (1. + 0.07 * (9. * t).sin() + 0.04 * (23. * t + 1.).sin());
     glow(
         base - vec2(0., h * 0.4),
@@ -210,8 +246,7 @@ pub fn scene(ui: &egui::Ui, busy: bool, version: &str) -> f32 {
         FontId::proportional(13.),
         MUTED,
     );
-    ui.ctx()
-        .request_repaint_after(std::time::Duration::from_millis(40));
+
     p.text(
         pos2(36., bounds.bottom() + 2.),
         Align2::LEFT_TOP,
@@ -252,9 +287,16 @@ pub fn action(
     let p = ui.painter();
     let down = resp.is_pointer_button_down_on() && enabled;
     let center = r.center() + vec2(0., if down { 2. } else { 0. });
-    let angle = tilt.to_radians();
+    let angle = tilt.to_radians() * if hot { 0.3 } else { 1. };
     let rot = egui::emath::Rot2::from_angle(angle);
-    let half = r.size() * if hot && !down { 0.515 } else { 0.5 };
+    let half = r.shrink(5.).size()
+        * if down {
+            0.485
+        } else if hot {
+            0.52
+        } else {
+            0.5
+        };
     let face = |inset: f32, dy: f32, top: bool, color: Color32| {
         let v = half - vec2(inset, inset);
         let rad = (half.y * 0.78 - inset).max(1.);
@@ -304,22 +346,36 @@ pub fn action(
             fill.gamma_multiply(0.45)
         },
     );
-    face(
-        5.,
-        0.,
-        true,
-        Color32::from_white_alpha(if hot { 66 } else { 46 }),
+    face(5., 0., true, {
+        let mix = |v: u8| v + ((255 - v) as f32 * if hot { 0.28 } else { 0.18 }) as u8;
+        if enabled {
+            Color32::from_rgb(mix(fill.r()), mix(fill.g()), mix(fill.b()))
+        } else {
+            Color32::from_black_alpha(12)
+        }
+    });
+    // Keep glyphs on the physical pixel grid even when the face is tilted.
+    let mut size = size;
+    let pixels = ui.ctx().pixels_per_point();
+    let ink = if enabled { CREAM } else { CREAM_DIM };
+    let text = loop {
+        let g = p.layout_no_wrap(label.into(), FontId::proportional(size), ink);
+        if g.size().x <= half.x * 2. - 22. || size <= 11. {
+            break g;
+        }
+        size -= 0.5;
+    };
+    let origin = center - text.size() * 0.5;
+    let origin = pos2(
+        (origin.x * pixels).round() / pixels,
+        (origin.y * pixels).round() / pixels,
     );
-    for (dy, c) in [
-        (2., Color32::from_black_alpha(78)),
-        (0., if enabled { CREAM } else { CREAM_DIM }),
-    ] {
-        let g = p.layout_no_wrap(label.into(), FontId::proportional(size), c);
-        let mut shape =
-            egui::epaint::TextShape::new(center - rot * (g.size() / 2.) + vec2(0., dy), g, c);
-        shape.angle = angle;
-        p.add(shape);
-    }
+    p.galley_with_override_text_color(
+        origin + vec2(0., 1. / pixels),
+        text.clone(),
+        Color32::from_black_alpha(105),
+    );
+    p.galley(origin, text, ink);
     enabled && resp.clicked()
 }
 

@@ -696,7 +696,7 @@ fn find_dir(root: &Path, name: &str, max_depth: usize) -> Option<PathBuf> {
 
 pub fn python_available() -> bool {
     for exe in ["python", "py"] {
-        if let Ok(output) = std::process::Command::new(exe).arg("--version").output() {
+        if let Ok(output) = crate::helper_command(exe).arg("--version").output() {
             if output.status.success() {
                 return true;
             }
