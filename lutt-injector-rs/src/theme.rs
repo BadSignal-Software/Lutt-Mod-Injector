@@ -1,9 +1,3 @@
-//! The "Cozy" palette from the original CozyUI.cs, ported to `egui::Color32`, plus a
-//! couple of small helpers for drawing the warm, card-panelled look used throughout the
-//! window. Pixel-for-pixel parity with the C# build's hand-painted tilted buttons and
-//! animated candle flame isn't attempted here (egui doesn't make rotated/animated custom
-//! painting cheap) — the goal is the same warm lantern-lit feel, not a bitwise clone.
-
 use eframe::egui::{self, Color32, Rounding, Stroke};
 
 pub const BG_TOP: Color32 = Color32::from_rgb(41, 24, 30);
@@ -46,6 +40,30 @@ pub fn log_color(line: &str) -> Color32 {
 
 /// Applies the warm dark palette to egui's global `Visuals`/`Style`. Call once at startup.
 pub fn install(ctx: &egui::Context) {
+    let mut fonts = egui::FontDefinitions::default();
+    fonts.font_data.insert(
+        "button".into(),
+        egui::FontData::from_static(include_bytes!(
+            "../../Lutt-Mod-Injector/Assets/button-font.ttf"
+        )),
+    );
+    fonts.font_data.insert(
+        "title".into(),
+        egui::FontData::from_static(include_bytes!(
+            "../../Lutt-Mod-Injector/Assets/title-font.ttf"
+        )),
+    );
+    let family = fonts
+        .families
+        .get_mut(&egui::FontFamily::Proportional)
+        .unwrap();
+    family.insert(0, "button".into());
+    let mut titles = family.clone();
+    titles.insert(0, "title".into());
+    fonts
+        .families
+        .insert(egui::FontFamily::Name("title".into()), titles);
+    ctx.set_fonts(fonts);
     let mut style = (*ctx.style()).clone();
     let mut visuals = egui::Visuals::dark();
     visuals.panel_fill = BG_TOP;
@@ -68,22 +86,278 @@ pub fn cozy_button(ui: &mut egui::Ui, text: &str, fill: Color32, enabled: bool) 
     let desired = egui::vec2(ui.available_width(), 46.0);
     let button = egui::Button::new(
         egui::RichText::new(text)
-            .color(if enabled { Color32::from_rgb(35, 24, 30) } else { MUTED })
+            .color(if enabled {
+                Color32::from_rgb(35, 24, 30)
+            } else {
+                MUTED
+            })
             .strong()
             .size(16.0),
     )
     .rounding(Rounding::same(18.0))
-    .fill(if enabled { fill } else { fill.linear_multiply(0.35) })
-    .stroke(Stroke::new(2.0, CREAM.linear_multiply(if enabled { 0.9 } else { 0.4 })))
+    .fill(if enabled {
+        fill
+    } else {
+        fill.linear_multiply(0.35)
+    })
+    .stroke(Stroke::new(
+        2.00_f32,
+        CREAM.linear_multiply(if enabled { 0.9 } else { 0.4 }),
+    ))
     .min_size(desired);
     ui.add_enabled(enabled, button)
 }
 
-/// A card-style frame (rounded, slightly translucent dark panel) matching `Cozy.CardPanel`.
-pub fn card_frame() -> egui::Frame {
-    egui::Frame::none()
-        .fill(CARD)
-        .rounding(Rounding::same(16.0))
-        .stroke(Stroke::new(1.5, CREAM.linear_multiply(0.25)))
-        .inner_margin(egui::Margin::same(12.0))
+use egui::{pos2, vec2, Align2, FontId, Rect, Shape};
+
+pub fn hand(size: f32) -> FontId {
+    FontId::new(size, egui::FontFamily::Name("title".into()))
+}
+
+pub fn scene(ui: &egui::Ui, busy: bool, version: &str) -> f32 {
+    let p = ui.painter();
+    let r = ui.max_rect();
+    let mut mesh = egui::Mesh::default();
+    for (point, color) in [
+        (r.left_top(), BG_TOP),
+        (r.right_top(), BG_TOP),
+        (r.right_bottom(), BG_BOTTOM),
+        (r.left_bottom(), BG_BOTTOM),
+    ] {
+        mesh.colored_vertex(point, color);
+    }
+    mesh.add_triangle(0, 1, 2);
+    mesh.add_triangle(0, 2, 3);
+    p.add(mesh);
+    let glow = |center: egui::Pos2, radius: f32, c: Color32, alpha: u8| {
+        for i in 1..=20 {
+            p.circle_filled(
+                center,
+                radius * i as f32 / 20.,
+                Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), alpha / 20),
+            );
+        }
+    };
+    let s = r.width().min(r.height());
+    for (x, y, radius, c, a) in [
+        (0.55, 0.5, 0.34, [150, 90, 50], 38),
+        (0.9, 0.76, 0.32, [70, 60, 170], 90),
+        (0.78, 0.1, 0.20, [90, 70, 160], 55),
+        (0.10, 0.30, 0.20, [200, 39, 14], 150),
+        (0.10, 0.30, 0.10, [255, 83, 26], 150),
+        (0.36, 0.10, 0.12, [190, 34, 16], 130),
+        (0.36, 0.10, 0.06, [255, 78, 20], 120),
+        (0.80, 0.36, 0.11, [180, 32, 20], 70),
+        (0.05, 0.84, 0.17, [255, 150, 40], 120),
+        (0.05, 0.84, 0.07, [255, 210, 120], 110),
+    ] {
+        glow(
+            pos2(x * r.width(), y * r.height()),
+            s * radius,
+            Color32::from_rgb(c[0], c[1], c[2]),
+            a,
+        );
+    }
+    let title = "Lıght Up The Town";
+    p.text(
+        pos2(35., 18.),
+        Align2::LEFT_TOP,
+        title,
+        hand(44.),
+        Color32::from_black_alpha(110),
+    );
+    let bounds = p.text(
+        pos2(32., 14.),
+        Align2::LEFT_TOP,
+        title,
+        hand(44.),
+        Color32::WHITE,
+    );
+    let width = |v: &str| p.layout_no_wrap(v.into(), hand(44.), CREAM).size().x;
+    let base = pos2(
+        32. + (width("L") + width("Lı")) / 2.,
+        14. + bounds.height() * 0.31,
+    );
+    let t = ui.input(|i| i.time) as f32;
+    let h = bounds.height() * 0.30 * (1. + 0.07 * (9. * t).sin() + 0.04 * (23. * t + 1.).sin());
+    glow(
+        base - vec2(0., h * 0.4),
+        h * 1.7,
+        Color32::from_rgb(255, 160, 50),
+        85,
+    );
+    for (k, color) in [
+        (1., Color32::from_rgb(255, 176, 56)),
+        (0.55, Color32::from_rgb(255, 236, 170)),
+    ] {
+        let d = k * h;
+        let c = base - vec2(0., d * 0.21);
+        p.circle_filled(c, d * 0.21, color);
+        p.add(Shape::convex_polygon(
+            vec![
+                c - vec2(d * 0.21, 0.),
+                base + vec2(k * 1.6 * (t * 5.).sin(), -d),
+                c + vec2(d * 0.21, 0.),
+            ],
+            color,
+            Stroke::NONE,
+        ));
+    }
+    p.text(
+        pos2(r.right() - 32., 14.),
+        Align2::RIGHT_TOP,
+        version,
+        FontId::proportional(13.),
+        MUTED,
+    );
+    ui.ctx()
+        .request_repaint_after(std::time::Duration::from_millis(40));
+    p.text(
+        pos2(36., bounds.bottom() + 2.),
+        Align2::LEFT_TOP,
+        if busy {
+            "mod injector  ·  tidying up your mods…"
+        } else {
+            "mod injector"
+        },
+        hand(20.),
+        Color32::from_rgb(205, 198, 244),
+    )
+    .bottom()
+        + 4.
+}
+
+pub fn action(
+    ui: &mut egui::Ui,
+    r: Rect,
+    label: &str,
+    fill: Color32,
+    tilt: f32,
+    size: f32,
+    enabled: bool,
+) -> bool {
+    let resp = ui.interact(
+        r,
+        ui.id().with(label),
+        if enabled {
+            egui::Sense::click()
+        } else {
+            egui::Sense::hover()
+        },
+    );
+    let hot = enabled && (resp.hovered() || resp.has_focus());
+    if hot {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    let p = ui.painter();
+    let down = resp.is_pointer_button_down_on() && enabled;
+    let center = r.center() + vec2(0., if down { 2. } else { 0. });
+    let angle = tilt.to_radians();
+    let rot = egui::emath::Rot2::from_angle(angle);
+    let half = r.size() * if hot && !down { 0.515 } else { 0.5 };
+    let face = |inset: f32, dy: f32, top: bool, color: Color32| {
+        let v = half - vec2(inset, inset);
+        let rad = (half.y * 0.78 - inset).max(1.);
+        let mut pts = Vec::new();
+        for (i, (x, y)) in [(-1., -1.), (1., -1.), (1., 1.), (-1., 1.)]
+            .into_iter()
+            .enumerate()
+        {
+            if top && i >= 2 {
+                pts.push(center + rot * vec2(x * v.x, -v.y * 0.04));
+                continue;
+            }
+            for j in 0..=8 {
+                let a = (2. + i as f32 + j as f32 / 8.) * std::f32::consts::FRAC_PI_2;
+                pts.push(
+                    center
+                        + rot
+                            * vec2(
+                                x * (v.x - rad) + rad * a.cos(),
+                                dy + y * (v.y - rad) + rad * a.sin(),
+                            ),
+                );
+            }
+        }
+        p.add(Shape::convex_polygon(pts, color, Stroke::NONE));
+    };
+    face(0., 5., false, Color32::from_black_alpha(80));
+    face(
+        0.,
+        0.,
+        false,
+        if hot {
+            Color32::WHITE
+        } else if enabled {
+            CREAM
+        } else {
+            MUTED
+        },
+    );
+    face(
+        5.,
+        0.,
+        false,
+        if enabled {
+            fill
+        } else {
+            fill.gamma_multiply(0.45)
+        },
+    );
+    face(
+        5.,
+        0.,
+        true,
+        Color32::from_white_alpha(if hot { 66 } else { 46 }),
+    );
+    for (dy, c) in [
+        (2., Color32::from_black_alpha(78)),
+        (0., if enabled { CREAM } else { CREAM_DIM }),
+    ] {
+        let g = p.layout_no_wrap(label.into(), FontId::proportional(size), c);
+        let mut shape =
+            egui::epaint::TextShape::new(center - rot * (g.size() / 2.) + vec2(0., dy), g, c);
+        shape.angle = angle;
+        p.add(shape);
+    }
+    enabled && resp.clicked()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn menu_fits_minimum_and_default_windows() {
+        let ctx = egui::Context::default();
+        install(&ctx);
+        for (width, height) in [(860., 660.), (940., 740.)] {
+            let screen = Rect::from_min_size(egui::Pos2::ZERO, vec2(width, height));
+            let input = egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            };
+            let output = ctx.run(input, |ctx| {
+                egui::CentralPanel::default()
+                    .frame(egui::Frame::none())
+                    .show(ctx, |ui| {
+                        let top = scene(ui, false, "v4.0.0") + 98.;
+                        let bh = ((height - 146. - top) / 6.).clamp(42., 58.);
+                        let bottom = top + bh * 6. + 60.;
+                        assert!(bottom <= height - 55., "menu overlaps badge at {height}");
+                        let r = Rect::from_min_size(pos2(width - 352., top), vec2(268., bh));
+                        action(ui, r, "install / repair ue4ss", OLIVE, -1., 21., true);
+                        let text = ui.painter().layout_no_wrap(
+                            "install / repair ue4ss".into(),
+                            FontId::proportional(21.),
+                            CREAM,
+                        );
+                        assert!(text.size().x < 258., "button text too wide");
+                    });
+            });
+            assert!(!ctx
+                .tessellate(output.shapes, output.pixels_per_point)
+                .is_empty());
+        }
+    }
 }

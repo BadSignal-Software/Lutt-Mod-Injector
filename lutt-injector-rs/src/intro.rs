@@ -1,98 +1,125 @@
-//! The brief logo splash shown before the mod menu.
-//!
-//! NOTE ON SCOPE: the C# build plays the embedded `intro.mp4` inline via a WPF
-//! `MediaElement`. Decoding and playing video inline in an `egui`/`eframe` window needs a
-//! real video pipeline (e.g. the `egui_video` crate, which wraps GStreamer) and a
-//! GStreamer runtime install on the end user's machine. That's a heavier dependency than
-//! the rest of this app needs, so this port shows a themed logo splash with the same
-//! "click or press any key to skip" behaviour instead of decoding the mp4.
-//!
-//! If you do want the literal video back: add `egui_video` behind a `video-intro`
-//! feature, extract `assets/intro.mp4` (bytes are easy to embed with `include_bytes!`,
-//! exactly like the C# build's embedded resource) to a temp file on startup, and swap
-//! `Intro::ui` below for a widget that drives that player. Everything else in this file
-//! (the skip handling, the timer, the fade) carries over unchanged.
-
+//! Original silent clip, encoded as a sequence of JPEGs for standalone playback.
+//! Regenerate from the repository root with
+//! ffmpeg -i Lutt-Mod-Injector/Assets/intro.mp4 -vf scale=960:540 -threads 2 -q:v 5 -f mjpeg lutt-injector-rs/assets/intro.mjpg
 use eframe::egui;
+use std::sync::mpsc::{sync_channel, Receiver, TryRecvError};
 use std::time::{Duration, Instant};
 
-const MIN_DURATION: Duration = Duration::from_millis(2200);
-const FADE_OUT: Duration = Duration::from_millis(350);
+const CLIP: &[u8] = include_bytes!("../assets/intro.mjpg");
+const FPS: f64 = 30.0;
+
+// FFmpeg emits standalone JPEGs with an EOI marker after each frame.
+fn frames(mut bytes: &[u8]) -> impl Iterator<Item = &[u8]> {
+    std::iter::from_fn(move || {
+        let end = bytes
+            .iter()
+            .enumerate()
+            .find(|(i, b)| **b == 0xd9 && *i > 0 && bytes[*i - 1] == 0xff)?
+            .0
+            + 1;
+        let (frame, tail) = bytes.split_at(end);
+        bytes = tail;
+        Some(frame)
+    })
+}
 
 pub struct Intro {
-    started: Instant,
-    skip_requested: bool,
-    logo: egui::TextureHandle,
+    started: Option<Instant>,
+    receiver: Receiver<egui::ColorImage>,
+    texture: Option<egui::TextureHandle>,
+    displayed: usize,
 }
 
 impl Intro {
-    pub fn new(ctx: &egui::Context) -> Intro {
-        let image = load_logo_image();
-        let logo = ctx.load_texture("badsignal-logo", image, egui::TextureOptions::LINEAR);
-        Intro {
-            started: Instant::now(),
-            skip_requested: false,
-            logo,
-        }
-    }
-
-    /// Draws the splash and returns `true` once it should be removed.
-    pub fn ui(&mut self, ctx: &egui::Context) -> bool {
-        let elapsed = self.started.elapsed();
-
-        ctx.input(|i| {
-            if i.pointer.any_click() || !i.events.is_empty() {
-                self.skip_requested = true;
+    pub fn new(_: &egui::Context) -> Self {
+        let (sender, receiver) = sync_channel(3);
+        std::thread::spawn(move || {
+            for frame in frames(CLIP) {
+                let Ok(image) =
+                    image::load_from_memory_with_format(frame, image::ImageFormat::Jpeg)
+                else {
+                    break;
+                };
+                let rgb = image.into_rgb8();
+                let pixels = egui::ColorImage::from_rgb(
+                    [rgb.width() as usize, rgb.height() as usize],
+                    rgb.as_raw(),
+                );
+                if sender.send(pixels).is_err() {
+                    break;
+                }
             }
         });
-
-        let done = self.skip_requested || elapsed >= MIN_DURATION + FADE_OUT;
-        if done {
+        Self {
+            started: None,
+            receiver,
+            texture: None,
+            displayed: 0,
+        }
+    }
+    pub fn ui(&mut self, ctx: &egui::Context) -> bool {
+        if ctx.input(|i| {
+            i.pointer.any_click()
+                || i.events
+                    .iter()
+                    .any(|event| matches!(event, egui::Event::Key { pressed: true, .. }))
+        }) {
             return true;
         }
-
-        let fade_in = (elapsed.as_secs_f32() / 0.6).min(1.0);
-        let fade_out = if elapsed > MIN_DURATION {
-            1.0 - ((elapsed - MIN_DURATION).as_secs_f32() / FADE_OUT.as_secs_f32()).min(1.0)
-        } else {
-            1.0
-        };
-        let alpha = (fade_in * fade_out).clamp(0.0, 1.0);
-
+        let elapsed = self.started.map_or(0., |s| s.elapsed().as_secs_f64());
+        if elapsed >= 20. {
+            return true;
+        }
+        let wanted = (elapsed * FPS) as usize + 1;
+        let mut next = None;
+        while self.displayed < wanted {
+            match self.receiver.try_recv() {
+                Ok(image) => {
+                    next = Some(image);
+                    self.displayed += 1;
+                }
+                Err(TryRecvError::Empty) => break,
+                Err(TryRecvError::Disconnected) => return true,
+            }
+        }
+        if let Some(image) = next {
+            self.started.get_or_insert_with(Instant::now);
+            if let Some(texture) = &mut self.texture {
+                texture.set(image, egui::TextureOptions::LINEAR);
+            } else {
+                self.texture = Some(ctx.load_texture("intro", image, egui::TextureOptions::LINEAR));
+            }
+        }
         egui::CentralPanel::default()
-            .frame(egui::Frame::none().fill(crate::theme::BG_BOTTOM))
+            .frame(egui::Frame::none().fill(egui::Color32::BLACK))
             .show(ctx, |ui| {
-                ui.vertical_centered(|ui| {
-                    ui.add_space(ui.available_height() * 0.28);
-                    let size = egui::vec2(160.0, 160.0);
-                    let tint = egui::Color32::from_white_alpha((alpha * 255.0) as u8);
-                    ui.add(egui::Image::new((self.logo.id(), size)).tint(tint));
-                    ui.add_space(18.0);
-                    ui.label(
-                        egui::RichText::new("Light Up The Town")
-                            .size(30.0)
-                            .color(crate::theme::CREAM.gamma_multiply(alpha)),
+                if let Some(texture) = &self.texture {
+                    let r = ui.max_rect();
+                    let size = texture.size_vec2();
+                    let scale = (r.width() / size.x).min(r.height() / size.y);
+                    ui.painter().image(
+                        texture.id(),
+                        egui::Rect::from_center_size(r.center(), size * scale),
+                        egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1., 1.)),
+                        egui::Color32::WHITE,
                     );
-                    ui.label(
-                        egui::RichText::new("mod injector")
-                            .size(16.0)
-                            .color(crate::theme::CREAM_DIM.gamma_multiply(alpha)),
-                    );
-                    ui.add_space(26.0);
-                    ui.label(
-                        egui::RichText::new("click anywhere to skip")
-                            .size(12.0)
-                            .color(crate::theme::MUTED.gamma_multiply(alpha * 0.8)),
-                    );
-                });
+                }
             });
-
-        ctx.request_repaint(); // keep animating the fade
+        ctx.request_repaint_after(Duration::from_millis(12));
         false
     }
 }
 
-fn load_logo_image() -> egui::ColorImage {
+#[test]
+fn intro_matches_source_duration() {
+    let data: Vec<_> = frames(CLIP).collect();
+    assert_eq!(data.len(), 375);
+    for frame in [data[0], data[187], data[374]] {
+        let image = image::load_from_memory(frame).unwrap();
+        assert_eq!((image.width(), image.height()), (960, 540));
+    }
+}
+pub(crate) fn load_logo_image() -> egui::ColorImage {
     let bytes = include_bytes!("../assets/badsignal-logo.png");
     match image::load_from_memory(bytes) {
         Ok(img) => {

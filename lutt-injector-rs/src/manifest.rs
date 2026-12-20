@@ -26,7 +26,14 @@ impl Manifest {
 
     pub fn save(&self, win64: &Path) -> Result<()> {
         let p = Self::path(win64);
-        let json = serde_json::to_string_pretty(self)?;
+        // Match Path.GetRelativePath on Windows so the C# uninstaller
+        // also recognizes shared entries when switching builds.
+        let mut disk = self.clone();
+        #[cfg(windows)]
+        for path in disk.installed.values_mut().flatten() {
+            *path = path.replace('/', "\\");
+        }
+        let json = serde_json::to_string_pretty(&disk)?;
         fs::write(&p, json).with_context(|| format!("writing {}", p.display()))?;
         Ok(())
     }
@@ -45,7 +52,7 @@ impl Manifest {
         self.installed
             .iter()
             .filter(|(k, _)| k.as_str() != repo)
-            .flat_map(|(_, v)| v.iter().cloned())
+            .flat_map(|(_, v)| v.iter().map(|path| path.replace('\\', "/")))
             .collect()
     }
 
@@ -75,7 +82,10 @@ mod tests {
     #[test]
     fn files_owned_by_others_excludes_the_named_repo() {
         let mut m = Manifest::default();
-        m.record("A", vec!["shared.txt".to_string(), "a_only.txt".to_string()]);
+        m.record(
+            "A",
+            vec!["shared.txt".to_string(), "a_only.txt".to_string()],
+        );
         m.record("B", vec!["shared.txt".to_string()]);
         let others = m.files_owned_by_others("A");
         assert!(others.contains("shared.txt"));
@@ -90,4 +100,13 @@ mod tests {
         assert!(m.installed.is_empty());
         std::fs::remove_dir_all(&dir).ok();
     }
+}
+
+#[test]
+fn csharp_and_rust_paths_share_ownership() {
+    let mut m = Manifest::default();
+    m.record("owner/one", vec![r"ue4ss\Mods\Shared\file.lua".into()]);
+    assert!(m
+        .files_owned_by_others("owner/two")
+        .contains("ue4ss/Mods/Shared/file.lua"));
 }

@@ -547,7 +547,7 @@ impl Installer {
         };
         let others = self.manifest.files_owned_by_others(&m.repo);
         let mut n = 0;
-        for rel in files.iter().filter(|f| !others.contains(f.as_str())) {
+        for rel in files.iter().filter(|f| !others.contains(&f.replace('\\', "/"))) {
             let p = self.win64.join(rel.replace('/', std::path::MAIN_SEPARATOR_STR));
             match fs::remove_file(&p) {
                 Ok(()) => n += 1,
