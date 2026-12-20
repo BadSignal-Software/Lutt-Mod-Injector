@@ -4,7 +4,7 @@ Install, update and remove UE4SS mods for the Steam version of **Light Up The To
 
 [Download a release](https://github.com/BadSignal-Software/Lutt-Mod-Injector/releases/latest) · [Report a problem](https://github.com/BadSignal-Software/Lutt-Mod-Injector/issues) · [Build from source](#build-from-source)
 
-![The original C# injector with the game folder, mod list and install controls](Lutt-Mod-Injector/Preview2.png)
+![The original C# injector with the game folder, mod list and install controls](Preview2.png)
 
 ## Install your first mod
 
